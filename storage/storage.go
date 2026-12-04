@@ -521,8 +521,10 @@ func (s *LocalStorage) put(ctx context.Context, logicalPath string, src io.Reade
 	meta.Size = blob.Size
 	meta.SHA256 = hex.EncodeToString(hash.Sum(nil))
 	meta.IntegrityFailed = false // new bytes, new digest
+	// The digest was just computed over every stored byte: verified now.
+	meta.LastVerified = time.Now()
 	if meta.CachedAt.IsZero() {
-		meta.CachedAt = time.Now()
+		meta.CachedAt = meta.LastVerified
 	}
 	if err := s.metaStore.Put(ctx, blob.Path, orgID, s.repo, meta); err != nil {
 		tw.abort()
@@ -582,6 +584,11 @@ func (s *LocalStorage) UpdateMetadata(ctx context.Context, logicalPath string, m
 	// building a fresh ContentMetadata would otherwise erase it.
 	if meta.SHA256 == "" {
 		meta.SHA256 = prev.SHA256
+	}
+	// Nor did the last time they were verified against it, which a stale
+	// copy of the metadata must not move backwards.
+	if prev.LastVerified.After(meta.LastVerified) {
+		meta.LastVerified = prev.LastVerified
 	}
 	// Nor did their length, which bounds the verified read (Open).
 	if prev.Size > 0 {

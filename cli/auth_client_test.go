@@ -84,6 +84,10 @@ func TestAuthClientCreate_HitsExpectedEndpointAndSurfacesSecret(t *testing.T) {
 	if _, ok := gotBody["expiry_date"]; !ok {
 		t.Errorf("request missing expiry_date (default should be set)")
 	}
+	// D5: no --repos sends an explicit "all", never an omitted field.
+	if gotBody["authorized_repositories"] != "all" {
+		t.Errorf("request authorized_repositories = %#v, want \"all\"", gotBody["authorized_repositories"])
+	}
 	// JSON output is rendered via PrintJSON → os.Stdout (not cmd.Out),
 	// matching every other --json path in the CLI. Capturing os.Stdout
 	// inside a test is brittle, so the contract here is checked via the

@@ -147,6 +147,9 @@ func runAuthClientCreate(cmd *cobra.Command, _ []string) error {
 		"client_type": strings.TrimSpace(clientType),
 		"expiry_date": expiry.Format(time.RFC3339),
 	}
+	// No --repos means every repository; say so, because the server stops
+	// reading an omitted scope as "all".
+	body["authorized_repositories"] = "all"
 	if len(repos) > 0 {
 		body["authorized_repositories"] = repos
 	}

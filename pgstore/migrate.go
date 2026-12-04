@@ -2734,6 +2734,56 @@ func (s *Store) migrateSchema() error {
 		// allowed_refs.
 		`ALTER TABLE ci_trust_rules ADD COLUMN IF NOT EXISTS allowed_job_workflow_refs TEXT NOT NULL DEFAULT '[]'`,
 		`ALTER TABLE ci_trust_rules ADD COLUMN IF NOT EXISTS allowed_events TEXT NOT NULL DEFAULT '[]'`,
+		// ---- WP-C: webhook outbox (artifact-repo gap A1) ----
+		// Durable webhook deliveries. Dispatch inserts a row; every replica's
+		// worker claims due rows (FOR UPDATE SKIP LOCKED + lease_until),
+		// delivers, then deletes or reschedules. A row whose lease lapsed
+		// (worker died mid-send) is claimed again with the same delivery_id.
+		// envelope_ciphertext is the destination snapshot plus payload,
+		// AES-GCM sealed with the integration key (it carries the signing
+		// secret and connector tokens); nothing in it is stored in clear.
+		// webhook_id is free text: team destinations use "team:<name>".
+		`CREATE TABLE IF NOT EXISTS webhook_outbox (
+			id BIGSERIAL PRIMARY KEY,
+			org_id TEXT NOT NULL DEFAULT '',
+			webhook_id TEXT NOT NULL DEFAULT '',
+			event_type TEXT NOT NULL DEFAULT '',
+			delivery_id TEXT NOT NULL,
+			envelope_ciphertext TEXT NOT NULL,
+			attempts INTEGER NOT NULL DEFAULT 0,
+			next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			lease_until TIMESTAMPTZ,
+			created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_webhook_outbox_due ON webhook_outbox(next_attempt_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_webhook_outbox_created ON webhook_outbox(created_at)`,
+		`CREATE INDEX IF NOT EXISTS idx_webhook_outbox_org ON webhook_outbox(org_id)`,
+		// ---- end WP-C ----
+
+		// ---- WP-A (F-1, D5): explicit "all repositories" on client credentials ----
+		// An empty authorized_repositories used to mean every repository, so a
+		// bug that dropped the list widened the client. "All" is now its own
+		// column and an empty list means none. The backfill runs ONLY in the
+		// statement that adds the column: re-running it on a later boot would
+		// turn a deliberately empty (none) client back into an all-repo one.
+		// minted_by_key_id records the API key that created the client (NULL
+		// for a signed-in session).
+		`DO $$
+		BEGIN
+			IF NOT EXISTS (
+				SELECT 1 FROM information_schema.columns
+				WHERE table_schema = current_schema() AND table_name = 'client_credentials' AND column_name = 'all_repositories'
+			) THEN
+				-- Very old schemas got this column later, in ensureEnhancedColumns.
+				ALTER TABLE client_credentials ADD COLUMN IF NOT EXISTS authorized_repositories TEXT;
+				ALTER TABLE client_credentials ADD COLUMN all_repositories BOOLEAN NOT NULL DEFAULT false;
+				UPDATE client_credentials SET all_repositories = true
+				WHERE authorized_repositories IS NULL OR btrim(authorized_repositories) IN ('', '[]', 'null');
+			END IF;
+		END
+		$$`,
+		`ALTER TABLE client_credentials ADD COLUMN IF NOT EXISTS minted_by_key_id TEXT`,
+		// ---- end WP-A ----
 	}
 	for _, stmt := range stmts {
 		if _, err := s.migExec(stmt); err != nil {

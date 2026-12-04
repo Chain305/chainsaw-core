@@ -615,24 +615,47 @@ func TestOptionalBool(t *testing.T) {
 // ---------------------------------------------------------------------
 
 func TestNormalizeAuthorizedRepositories(t *testing.T) {
-	// Empty slice / all whitespace => nil.
-	if out, err := normalizeAuthorizedRepositories(nil); err != nil || out != nil {
-		t.Errorf("nil input should return (nil,nil); got (%v,%v)", out, err)
+	// Empty slice / all whitespace => empty list, not "all".
+	if out, all := normalizeAuthorizedRepositories(nil); all || len(out) != 0 {
+		t.Errorf("nil input should return (empty,false); got (%v,%v)", out, all)
 	}
-	if out, _ := normalizeAuthorizedRepositories([]string{"", "   "}); out != nil {
-		t.Errorf("whitespace-only input should normalize to nil; got %v", out)
+	if out, all := normalizeAuthorizedRepositories([]string{"", "   "}); all || len(out) != 0 {
+		t.Errorf("whitespace-only input should normalize to (empty,false); got (%v,%v)", out, all)
 	}
-	// "all" wildcard (case-insensitive) => nil to signal wildcard.
-	if out, _ := normalizeAuthorizedRepositories([]string{"ALL", "foo"}); out != nil {
-		t.Errorf("wildcard 'ALL' should collapse to nil, got %v", out)
+	// "all" / "*" (case-insensitive) is reported explicitly, never as an empty list.
+	if out, all := normalizeAuthorizedRepositories([]string{"ALL", "foo"}); !all || len(out) != 1 {
+		t.Errorf("'ALL' should set all and keep foo, got (%v,%v)", out, all)
 	}
-	if out, _ := normalizeAuthorizedRepositories([]string{"*"}); out != nil {
-		t.Errorf("wildcard '*' should collapse to nil, got %v", out)
+	if _, all := normalizeAuthorizedRepositories([]string{"*"}); !all {
+		t.Error("'*' should set all")
 	}
 	// Dedup (case-insensitive) preserves order.
 	out, _ := normalizeAuthorizedRepositories([]string{"Repo", "repo", "other"})
 	if len(out) != 2 || out[0] != "Repo" || out[1] != "other" {
 		t.Errorf("dedup failed: %v", out)
+	}
+}
+
+// D5: an empty scope is refused, never stored as "all"; only an explicit
+// all (flag or "all" entry) widens.
+func TestRepositoryScopeNeverImplicitAll(t *testing.T) {
+	for _, repos := range [][]string{nil, {}, {"", " "}} {
+		if all, _, err := repositoryScope(false, repos); err == nil || all {
+			t.Errorf("repositoryScope(false, %q) = all=%v err=%v; want refusal", repos, all, err)
+		}
+	}
+	if all, js, err := repositoryScope(true, nil); err != nil || !all || js != nil {
+		t.Errorf("explicit all: all=%v js=%v err=%v", all, js, err)
+	}
+	if all, _, err := repositoryScope(false, []string{"all"}); err != nil || !all {
+		t.Errorf("\"all\" entry: all=%v err=%v", all, err)
+	}
+	if all, js, err := repositoryScope(false, []string{"npm"}); err != nil || all || js != `["npm"]` {
+		t.Errorf("named: all=%v js=%v err=%v", all, js, err)
+	}
+	// A stored "all" entry does not widen on read.
+	if got, err := parseAuthorizedRepositories(`["all"]`); err != nil || len(got) != 0 {
+		t.Errorf("stored all entry: %v %v", got, err)
 	}
 }
 

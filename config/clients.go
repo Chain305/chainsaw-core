@@ -31,6 +31,9 @@ var ValidClientTypes = map[string]bool{
 	"end-user":      true,
 	"service-token": true,
 	"ai-agent":      true,
+	// developer: a person's laptop credential (chainsaw install). Removing
+	// the member from the org disables it; service tokens survive.
+	"developer": true,
 }
 
 // ClientCredential represents metadata about a repository client credential.
@@ -43,8 +46,12 @@ type ClientCredential struct {
 	Enabled                bool       `json:"enabled"`
 	Expiry                 *time.Time `json:"expiry,omitempty"`
 	AuthorizedRepositories []string   `json:"authorized_repositories,omitempty"`
-	CreatedAt              time.Time  `json:"created_at"`
-	DisabledAt             *time.Time `json:"disabled_at,omitempty"`
+	// AllRepositories is the only way a client reaches every repository.
+	// An empty AuthorizedRepositories with it false reaches none.
+	AllRepositories bool       `json:"all_repositories"`
+	MintedByKeyID   string     `json:"minted_by_key_id,omitempty"`
+	CreatedAt       time.Time  `json:"created_at"`
+	DisabledAt      *time.Time `json:"disabled_at,omitempty"`
 }
 
 // ClientCredentialSecret exposes secret hashes for runtime validation.
@@ -60,7 +67,7 @@ func ListClientCredentials(store *pgstore.Store, orgID string) ([]ClientCredenti
 		return nil, errors.New("database store is required")
 	}
 	orgID = strings.TrimSpace(orgID)
-	query := `SELECT org_id, client_id, name, client_type, created_by_user_id, enabled, expiry_date, authorized_repositories, created_at, disabled_at
+	query := `SELECT org_id, client_id, name, client_type, created_by_user_id, enabled, expiry_date, authorized_repositories, all_repositories, minted_by_key_id, created_at, disabled_at
 		FROM client_credentials`
 	args := []any{}
 	if orgID != "" {
@@ -91,7 +98,7 @@ func ListClientCredentialSecrets(store *pgstore.Store, orgID string) ([]ClientCr
 		return nil, errors.New("database store is required")
 	}
 	orgID = strings.TrimSpace(orgID)
-	query := `SELECT org_id, client_id, name, client_type, created_by_user_id, secret_hash, enabled, expiry_date, authorized_repositories, created_at, disabled_at
+	query := `SELECT org_id, client_id, name, client_type, created_by_user_id, secret_hash, enabled, expiry_date, authorized_repositories, all_repositories, minted_by_key_id, created_at, disabled_at
 		FROM client_credentials`
 	args := []any{}
 	if orgID != "" {
@@ -126,11 +133,31 @@ func ListClientCredentialSecrets(store *pgstore.Store, orgID string) ([]ClientCr
 	return records, rows.Err()
 }
 
+// NewClientCredential is the input to CreateClientCredential.
+// AllRepositories must be set to reach every repository; an empty
+// AuthorizedRepositories never means "all".
+type NewClientCredential struct {
+	OrgID                  string
+	CreatedBy              string
+	MintedByKeyID          string // the calling API key, "" for a session
+	ID                     string
+	Name                   string
+	ClientType             string
+	Expiry                 *time.Time
+	AllRepositories        bool
+	AuthorizedRepositories []string
+}
+
+// errNoRepositories refuses a scope that reaches nothing: name at least one
+// repository, or ask for "all" explicitly.
+var errNoRepositories = fmt.Errorf("%w: authorized_repositories must name at least one repository, or be \"all\"", ErrInvalidClientCredential)
+
 // CreateClientCredential inserts a new credential and returns the generated secret.
-func CreateClientCredential(store *pgstore.Store, orgID, createdBy, id, name, clientType string, expiry *time.Time, authorizedRepos []string) (ClientCredential, string, error) {
+func CreateClientCredential(store *pgstore.Store, in NewClientCredential) (ClientCredential, string, error) {
 	if store == nil {
 		return ClientCredential{}, "", errors.New("database store is required")
 	}
+	orgID, createdBy, id, name, clientType, expiry := in.OrgID, in.CreatedBy, in.ID, in.Name, in.ClientType, in.Expiry
 	orgID = strings.TrimSpace(orgID)
 	if orgID == "" {
 		return ClientCredential{}, "", fmt.Errorf("%w: org_id is required", ErrInvalidClientCredential)
@@ -144,13 +171,9 @@ func CreateClientCredential(store *pgstore.Store, orgID, createdBy, id, name, cl
 		clientType = "end-user"
 	}
 	if !ValidClientTypes[clientType] {
-		return ClientCredential{}, "", fmt.Errorf("%w: invalid client_type %q, must be one of: end-user, service-token, ai-agent", ErrInvalidClientCredential, clientType)
+		return ClientCredential{}, "", fmt.Errorf("%w: invalid client_type %q, must be one of: end-user, service-token, ai-agent, developer", ErrInvalidClientCredential, clientType)
 	}
-	repos, err := normalizeAuthorizedRepositories(authorizedRepos)
-	if err != nil {
-		return ClientCredential{}, "", err
-	}
-	reposJSON, err := marshalAuthorizedRepositories(repos)
+	all, reposJSON, err := repositoryScope(in.AllRepositories, in.AuthorizedRepositories)
 	if err != nil {
 		return ClientCredential{}, "", err
 	}
@@ -171,8 +194,8 @@ func CreateClientCredential(store *pgstore.Store, orgID, createdBy, id, name, cl
 		if exists {
 			return fmt.Errorf("%w: %s", ErrClientCredentialExists, clientID)
 		}
-		_, err := tx.Exec(`INSERT INTO client_credentials(org_id, client_id, secret_hash, enabled, name, created_by_user_id, client_type, expiry_date, authorized_repositories)
-			VALUES(?,?,?,?,?,?,?,?,?)`, orgID, clientID, string(hash), 1, strings.TrimSpace(name), strings.TrimSpace(createdBy), clientType, nullableTime(expiry), reposJSON)
+		_, err := tx.Exec(`INSERT INTO client_credentials(org_id, client_id, secret_hash, enabled, name, created_by_user_id, client_type, expiry_date, authorized_repositories, all_repositories, minted_by_key_id)
+			VALUES(?,?,?,?,?,?,?,?,?,?,?)`, orgID, clientID, string(hash), 1, strings.TrimSpace(name), strings.TrimSpace(createdBy), clientType, nullableTime(expiry), reposJSON, all, nullableString(in.MintedByKeyID))
 		return err
 	})
 	if err != nil {
@@ -343,7 +366,9 @@ func RotateClientCredentialSecret(store *pgstore.Store, orgID, id string, expiry
 }
 
 // UpdateClientCredentialAccess changes expiry and repository scope fields.
-func UpdateClientCredentialAccess(store *pgstore.Store, orgID, id string, expiry *time.Time, expirySet bool, authorizedRepos []string, reposSet bool) (ClientCredential, error) {
+// When reposSet, allRepos widens to every repository; otherwise
+// authorizedRepos must name at least one.
+func UpdateClientCredentialAccess(store *pgstore.Store, orgID, id string, expiry *time.Time, expirySet bool, allRepos bool, authorizedRepos []string, reposSet bool) (ClientCredential, error) {
 	if store == nil {
 		return ClientCredential{}, errors.New("database store is required")
 	}
@@ -362,16 +387,12 @@ func UpdateClientCredentialAccess(store *pgstore.Store, orgID, id string, expiry
 		args = append(args, nullableTime(expiry))
 	}
 	if reposSet {
-		repos, err := normalizeAuthorizedRepositories(authorizedRepos)
+		all, reposJSON, err := repositoryScope(allRepos, authorizedRepos)
 		if err != nil {
 			return ClientCredential{}, err
 		}
-		reposJSON, err := marshalAuthorizedRepositories(repos)
-		if err != nil {
-			return ClientCredential{}, err
-		}
-		sets = append(sets, "authorized_repositories=?")
-		args = append(args, reposJSON)
+		sets = append(sets, "authorized_repositories=?", "all_repositories=?")
+		args = append(args, reposJSON, all)
 	}
 	if len(sets) == 0 {
 		return fetchClientCredential(store.DB(), orgID, clientID)
@@ -390,6 +411,41 @@ func UpdateClientCredentialAccess(store *pgstore.Store, orgID, id string, expiry
 		return ClientCredential{}, fmt.Errorf("%w: %s", ErrClientCredentialNotFound, clientID)
 	}
 	return fetchClientCredential(store.DB(), orgID, clientID)
+}
+
+// DisableMemberDeveloperClients runs in the transaction that removes userID
+// from orgID: it disables the developer clients the member created and
+// lists the other clients they created, which stay enabled (offboarding
+// must not break CI). The caller reloads its credential cache after commit.
+func DisableMemberDeveloperClients(tx *sql.Tx, orgID, userID string) (disabled, kept []string, err error) {
+	collect := func(query string, args ...any) ([]string, error) {
+		rows, err := tx.Query(query, args...)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		var out []string
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				return nil, err
+			}
+			out = append(out, id)
+		}
+		return out, rows.Err()
+	}
+	disabled, err = collect(`UPDATE client_credentials SET enabled=0, disabled_at=?, updated_at=?
+		WHERE org_id=? AND created_by_user_id=? AND client_type='developer' AND enabled<>0
+		RETURNING client_id`, time.Now().UTC(), time.Now().UTC(), orgID, userID)
+	if err != nil {
+		return nil, nil, err
+	}
+	kept, err = collect(`SELECT client_id FROM client_credentials
+		WHERE org_id=? AND created_by_user_id=? AND client_type<>'developer' ORDER BY client_id`, orgID, userID)
+	if err != nil {
+		return nil, nil, err
+	}
+	return disabled, kept, nil
 }
 
 // DeleteClientCredential removes a credential permanently.
@@ -420,7 +476,7 @@ func DeleteClientCredential(store *pgstore.Store, orgID, id string) error {
 }
 
 func fetchClientCredential(db *sql.DB, orgID, id string) (ClientCredential, error) {
-	row := db.QueryRow(`SELECT org_id, client_id, name, client_type, created_by_user_id, enabled, expiry_date, authorized_repositories, created_at, disabled_at
+	row := db.QueryRow(`SELECT org_id, client_id, name, client_type, created_by_user_id, enabled, expiry_date, authorized_repositories, all_repositories, minted_by_key_id, created_at, disabled_at
 		FROM client_credentials WHERE org_id=? AND client_id=?`, orgID, id)
 	meta, _, err := scanClientCredential(row, false)
 	return meta, err
@@ -441,6 +497,8 @@ func scanClientCredential(row credentialScanner, includeHash bool) (ClientCreden
 		enabled    int
 		expiry     sql.NullTime
 		reposRaw   sql.NullString
+		allRepos   bool
+		mintedBy   sql.NullString
 		createdAt  time.Time
 		disabled   sql.NullTime
 	)
@@ -448,13 +506,16 @@ func scanClientCredential(row credentialScanner, includeHash bool) (ClientCreden
 	if includeHash {
 		dest = append(dest, &hash)
 	}
-	dest = append(dest, &enabled, &expiry, &reposRaw, &createdAt, &disabled)
+	dest = append(dest, &enabled, &expiry, &reposRaw, &allRepos, &mintedBy, &createdAt, &disabled)
 	if err := row.Scan(dest...); err != nil {
 		return ClientCredential{}, "", err
 	}
 	repos, err := parseAuthorizedRepositories(reposRaw.String)
 	if err != nil {
 		return ClientCredential{}, "", err
+	}
+	if allRepos {
+		repos = nil
 	}
 	ct := strings.TrimSpace(clientType.String)
 	if ct == "" {
@@ -468,6 +529,8 @@ func scanClientCredential(row credentialScanner, includeHash bool) (ClientCreden
 		CreatedBy:              strings.TrimSpace(createdBy.String),
 		Enabled:                enabled != 0,
 		AuthorizedRepositories: repos,
+		AllRepositories:        allRepos,
+		MintedByKeyID:          strings.TrimSpace(mintedBy.String),
 		CreatedAt:              createdAt,
 	}
 	if expiry.Valid {
@@ -481,11 +544,25 @@ func scanClientCredential(row credentialScanner, includeHash bool) (ClientCreden
 	return cred, hash, nil
 }
 
-func normalizeAuthorizedRepositories(repos []string) ([]string, error) {
-	if len(repos) == 0 {
-		return nil, nil
+// repositoryScope resolves a requested scope to the stored pair
+// (all_repositories, authorized_repositories JSON). "all" or "*" inside the
+// list is an explicit request for all. An empty scope is refused, never
+// read as all.
+func repositoryScope(all bool, repos []string) (bool, any, error) {
+	list, listAll := normalizeAuthorizedRepositories(repos)
+	if all || listAll {
+		return true, nil, nil
 	}
-	out := make([]string, 0, len(repos))
+	if len(list) == 0 {
+		return false, nil, errNoRepositories
+	}
+	reposJSON, err := marshalAuthorizedRepositories(list)
+	return false, reposJSON, err
+}
+
+// normalizeAuthorizedRepositories trims and de-duplicates repos. all reports
+// an explicit "all" / "*" entry; the returned list never stands for "all".
+func normalizeAuthorizedRepositories(repos []string) (out []string, all bool) {
 	seen := map[string]struct{}{}
 	for _, repo := range repos {
 		repo = strings.TrimSpace(repo)
@@ -493,7 +570,8 @@ func normalizeAuthorizedRepositories(repos []string) ([]string, error) {
 			continue
 		}
 		if strings.EqualFold(repo, "all") || repo == "*" {
-			return nil, nil
+			all = true
+			continue
 		}
 		key := strings.ToLower(repo)
 		if _, ok := seen[key]; ok {
@@ -502,10 +580,7 @@ func normalizeAuthorizedRepositories(repos []string) ([]string, error) {
 		seen[key] = struct{}{}
 		out = append(out, repo)
 	}
-	if len(out) == 0 {
-		return nil, nil
-	}
-	return out, nil
+	return out, all
 }
 
 func marshalAuthorizedRepositories(repos []string) (any, error) {
@@ -528,7 +603,17 @@ func parseAuthorizedRepositories(raw string) ([]string, error) {
 	if err := json.Unmarshal([]byte(raw), &repos); err != nil {
 		return nil, fmt.Errorf("%w: authorized_repositories", ErrInvalidClientCredential)
 	}
-	return normalizeAuthorizedRepositories(repos)
+	// A stored "all" entry is not a repository and never widens: only the
+	// all_repositories column does.
+	out, _ := normalizeAuthorizedRepositories(repos)
+	return out, nil
+}
+
+func nullableString(v string) any {
+	if v = strings.TrimSpace(v); v == "" {
+		return nil
+	}
+	return v
 }
 
 func nullableTime(ts *time.Time) any {

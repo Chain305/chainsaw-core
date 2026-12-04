@@ -503,6 +503,10 @@ func TestMintClientCredentialsSendsDefaultExpiryDate(t *testing.T) {
 	if !ok || strings.TrimSpace(rawExpiry) == "" {
 		t.Fatalf("request missing non-empty expiry_date: %#v", gotBody)
 	}
+	// D5: "all" is said explicitly; the server stops reading omission as all.
+	if gotBody["authorized_repositories"] != "all" {
+		t.Errorf("authorized_repositories = %#v, want \"all\"", gotBody["authorized_repositories"])
+	}
 	expiry, err := time.Parse(time.RFC3339, rawExpiry)
 	if err != nil {
 		t.Fatalf("expiry_date is not RFC3339: %q (%v)", rawExpiry, err)

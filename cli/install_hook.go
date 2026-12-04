@@ -1074,6 +1074,8 @@ func mintClientCredentials(clientID string) (string, error) {
 		"client_id":   clientID,
 		"client_type": "service-token",
 		"expiry_date": time.Now().UTC().Add(90 * 24 * time.Hour).Format(time.RFC3339),
+		// Explicit: the server stops reading an omitted scope as "all".
+		"authorized_repositories": "all",
 	}
 	var resp struct {
 		Client struct {
