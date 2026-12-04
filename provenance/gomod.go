@@ -124,6 +124,38 @@ func splitSumdbLookup(body []byte) (prefix, signedNote []byte, ok bool) {
 	return body[:idx+1], body[idx+2:], true
 }
 
+// GoSumDBVerifierKey is the verifier key of sum.golang.org.
+const GoSumDBVerifierKey = sumdbVKey
+
+// GoSumDBZipHash returns the h1: hash a sum.golang.org /lookup response
+// records for modulePath@version's zip, once the response's signed tree
+// note verifies against vkey.
+//
+// ponytail: only the note signature is checked, not that the record is
+// included in that tree (that needs tiles), so whoever answers the lookup
+// could pair a forged record with a genuine note. Upgrade by moving to
+// golang.org/x/mod/sumdb.Client.
+func GoSumDBZipHash(body []byte, vkey, modulePath, version string) (string, error) {
+	records, signed, ok := splitSumdbLookup(body)
+	if !ok {
+		return "", fmt.Errorf("malformed sumdb lookup")
+	}
+	verifier, err := note.NewVerifier(vkey)
+	if err != nil {
+		return "", err
+	}
+	if _, err := note.Open(signed, note.VerifierList(verifier)); err != nil {
+		return "", err
+	}
+	want := modulePath + " " + version + " "
+	for _, line := range strings.Split(string(records), "\n") {
+		if h, ok := strings.CutPrefix(line, want); ok && strings.HasPrefix(h, "h1:") {
+			return h, nil
+		}
+	}
+	return "", fmt.Errorf("the lookup records no zip hash for %s@%s", modulePath, version)
+}
+
 // inferGoSourceRepo guesses the source repo URL for known VCS hosts
 // encoded in the Go module path. Returns empty for module paths that
 // don't map cleanly.
