@@ -134,3 +134,40 @@ func TestFlagOffNoNewDenial(t *testing.T) {
 		t.Fatal("PermissionsForRole changed under scope plumbing")
 	}
 }
+
+// D2: repositories are scopable. A repos scope narrows to its listed names
+// (case-insensitively, as repository names are), an empty list reaches none,
+// and a malformed column reaches none.
+func TestRepoScopeAllowed(t *testing.T) {
+	if !IsScopableResource(ResourceRepos) {
+		t.Fatal("repos must be a registered scopable resource")
+	}
+	var unscoped ResourceScopes
+	if names, scoped := unscoped.Repos(); scoped || names != nil {
+		t.Fatalf("nil scopes: Repos() = %v, %v; want unscoped", names, scoped)
+	}
+	if !unscoped.RepoAllowed("anything") {
+		t.Fatal("positive control: an unscoped identity reaches every repository")
+	}
+	if !DecodeResourceScopes(`{"findings":{"repo_ids":["a"]}}`).RepoAllowed("b") {
+		t.Fatal("a findings-only scope must not narrow repositories")
+	}
+	named := DecodeResourceScopes(`{"repos":{"repo_ids":["npm-team"," PyPI-Team "]}}`)
+	for repo, want := range map[string]bool{"npm-team": true, "NPM-Team": true, "pypi-team": true, "maven": false, "": false} {
+		if got := named.RepoAllowed(repo); got != want {
+			t.Errorf("RepoAllowed(%q) = %v, want %v", repo, got, want)
+		}
+	}
+	empty := DecodeResourceScopes(`{"repos":{"repo_ids":[]}}`)
+	if names, scoped := empty.Repos(); !scoped || len(names) != 0 || empty.RepoAllowed("npm-team") {
+		t.Fatalf("empty repos scope: %v %v; must reach no repository", names, scoped)
+	}
+	malformed := DecodeResourceScopes(`{"repos": nope`)
+	if names, scoped := malformed.Repos(); !scoped || len(names) != 0 || malformed.RepoAllowed("npm-team") {
+		t.Fatalf("malformed scopes must deny every repository, got %v %v", names, scoped)
+	}
+	deny := DenyAllResourceScopes()
+	if deny.RepoAllowed("npm-team") || !deny[ResourceRepos].IsDenyAll() {
+		t.Fatal("DenyAllResourceScopes must deny repositories")
+	}
+}

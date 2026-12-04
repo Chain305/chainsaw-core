@@ -41,10 +41,11 @@ func RBACScopesEnabled() bool {
 // scopableResources is the CLOSED registry of resources that support
 // resource-scoping. A resource that is not in this set is UNSCOPABLE: it is
 // always evaluated org-wide (today's behaviour), and any scope predicate
-// naming it is dropped at decode time. Phase 1 registers `findings` only;
-// `policies`/`repos` are deferred to Phase 3.
+// naming it is dropped at decode time. Phase 1 registered `findings`; D2
+// (per-repository roles for people) adds `repos`. `policies` stays org-wide.
 var scopableResources = map[string]bool{
 	ResourceFindings: true,
+	ResourceRepos:    true,
 }
 
 // Registered scopable-resource names. Keep these as constants so the
@@ -52,6 +53,10 @@ var scopableResources = map[string]bool{
 // symbol rather than a bare string.
 const (
 	ResourceFindings = "findings"
+	// ResourceRepos narrows repos:*, packages:* and clients:create to the
+	// repositories named in repo_ids (repository names, not ids: repositories
+	// are keyed by (org_id, name)).
+	ResourceRepos = "repos"
 )
 
 // IsScopableResource reports whether the named resource participates in
@@ -172,6 +177,43 @@ func DecodeResourceScopes(raw string) ResourceScopes {
 		return nil
 	}
 	return out
+}
+
+// DenyAllResourceScopes is the fail-closed map for a role whose scopes could
+// not be loaded at all (a store error): every scopable resource matches
+// nothing. Never return nil (unscoped) for a load you could not complete.
+func DenyAllResourceScopes() ResourceScopes {
+	return denyAllResourceScopes()
+}
+
+// Repos reports the repositories a repos scope narrows to. scoped=false means
+// the repos resource is unscoped (every repository). scoped=true with no names
+// reaches no repository: an empty list or the deny-all sentinel.
+func (rs ResourceScopes) Repos() (names []string, scoped bool) {
+	s, ok := rs[ResourceRepos]
+	if !ok {
+		return nil, false
+	}
+	if s.IsDenyAll() {
+		return []string{}, true
+	}
+	return append([]string{}, s.RepoIDs...), true
+}
+
+// RepoAllowed reports whether repo is inside the repos scope. Names compare
+// case-insensitively, as repository.Manager keys them.
+func (rs ResourceScopes) RepoAllowed(repo string) bool {
+	names, scoped := rs.Repos()
+	if !scoped {
+		return true
+	}
+	repo = strings.TrimSpace(repo)
+	for _, n := range names {
+		if repo != "" && strings.EqualFold(n, repo) {
+			return true
+		}
+	}
+	return false
 }
 
 // denyAllResourceScopes builds a ResourceScopes that fail-closes every
