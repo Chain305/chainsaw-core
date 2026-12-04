@@ -337,7 +337,8 @@ func isHFWeightFile(name string) bool {
 func (f *facet) metadataExpired(logicalPath string, meta storage.ContentMetadata) bool {
 	// An upload has no upstream copy to revalidate against; "expiring" it
 	// would replace it with the public namesake (see ContentMetadata.Uploaded).
-	if f == nil || f.metadataTTL <= 0 || meta.Uploaded {
+	ttl := f.currentMetadataTTL()
+	if ttl <= 0 || meta.Uploaded {
 		return false
 	}
 	if !isMutableDocument(f.format, logicalPath) {
@@ -351,7 +352,7 @@ func (f *facet) metadataExpired(logicalPath string, meta storage.ContentMetadata
 	if meta.CachedAt.IsZero() {
 		return true
 	}
-	return time.Since(meta.CachedAt) > f.metadataTTL
+	return time.Since(meta.CachedAt) > ttl
 }
 
 // upstreamReachable reports whether an expired entry may safely be

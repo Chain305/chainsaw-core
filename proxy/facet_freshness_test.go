@@ -618,6 +618,29 @@ func TestNoRevalidationHeadersForImmutableArtifacts(t *testing.T) {
 	}
 }
 
+// TestUpdateMetadataTTLAppliesLive: the REST PATCH changes the TTL of a
+// running facet. An expired packument stops expiring when the TTL is
+// switched off (0) and expires again when it is set back.
+func TestUpdateMetadataTTLAppliesLive(t *testing.T) {
+	f := NewFacet(FacetConfig{Format: "npm", MetadataTTL: 600 * time.Second})
+	u, ok := f.(MetadataTTLUpdater)
+	if !ok {
+		t.Fatal("NewFacet's facet does not implement MetadataTTLUpdater")
+	}
+	meta := expiredNpmEntry()
+	if !f.(*facet).metadataExpired("undici", meta) {
+		t.Fatal("precondition: entry should be expired at 600s")
+	}
+	u.UpdateMetadataTTL(0)
+	if f.(*facet).metadataExpired("undici", meta) {
+		t.Fatal("TTL 0 (never expire) still expires the packument")
+	}
+	u.UpdateMetadataTTL(600 * time.Second)
+	if !f.(*facet).metadataExpired("undici", meta) {
+		t.Fatal("TTL restored but the packument no longer expires")
+	}
+}
+
 // discardLogger keeps the facet's Warn calls out of test output.
 func discardLogger() *slog.Logger {
 	return slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelError + 1}))

@@ -152,6 +152,14 @@ type Facet interface {
 	RemoteDefinition() RemoteDefinition
 }
 
+// MetadataTTLUpdater is implemented by the facet NewFacet returns: it
+// changes, live, how long a mutable registry document is served before
+// revalidating (0 never expires). Kept off Facet so test fakes need not
+// implement it; the server applies it through a type assertion.
+type MetadataTTLUpdater interface {
+	UpdateMetadataTTL(ttl time.Duration)
+}
+
 // RemoteDefinition contains the remote base URL and HTTP client.
 type RemoteDefinition struct {
 	BaseURL *url.URL
@@ -222,7 +230,7 @@ type facet struct {
 	fetchGroup         singleflight.Group
 	circuitBreaker     *CircuitBreaker
 	upstreamTracker    *UpstreamTracker
-	metadataTTL        time.Duration
+	metadataTTL        time.Duration // read via currentMetadataTTL; written under mu
 }
 
 // NewFacet wires a proxy facet similar to ProxyFacetSupport.
@@ -1176,7 +1184,7 @@ func stripConditionalHeaders(header http.Header) {
 // and the fetch is unconditional; sending a conditional there could only
 // produce a 304 with no cache to serve from.
 func (f *facet) addRevalidationHeaders(ctx context.Context, logicalPath string, header http.Header) bool {
-	if f == nil || f.storage == nil || header == nil || f.metadataTTL <= 0 {
+	if f == nil || f.storage == nil || header == nil || f.currentMetadataTTL() <= 0 {
 		return false
 	}
 	if !isMutableDocument(f.format, logicalPath) {
@@ -1289,6 +1297,22 @@ func (f *facet) UpdateNegative(cache *cache.NegativeCache) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.negative = cache
+}
+
+// UpdateMetadataTTL implements MetadataTTLUpdater.
+func (f *facet) UpdateMetadataTTL(ttl time.Duration) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.metadataTTL = ttl
+}
+
+func (f *facet) currentMetadataTTL() time.Duration {
+	if f == nil {
+		return 0
+	}
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	return f.metadataTTL
 }
 
 func (f *facet) RemoteDefinition() RemoteDefinition {
