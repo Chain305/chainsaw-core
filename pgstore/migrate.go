@@ -2734,6 +2734,9 @@ func (s *Store) migrateSchema() error {
 		// allowed_refs.
 		`ALTER TABLE ci_trust_rules ADD COLUMN IF NOT EXISTS allowed_job_workflow_refs TEXT NOT NULL DEFAULT '[]'`,
 		`ALTER TABLE ci_trust_rules ADD COLUMN IF NOT EXISTS allowed_events TEXT NOT NULL DEFAULT '[]'`,
+		// GitLab rules (issuer https://gitlab.com) may require the token's
+		// ref_protected claim to be "true".
+		`ALTER TABLE ci_trust_rules ADD COLUMN IF NOT EXISTS require_protected_ref BOOLEAN NOT NULL DEFAULT false`,
 		// ---- WP-C: webhook outbox (artifact-repo gap A1) ----
 		// Durable webhook deliveries. Dispatch inserts a row; every replica's
 		// worker claims due rows (FOR UPDATE SKIP LOCKED + lease_until),
