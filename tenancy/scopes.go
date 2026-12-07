@@ -88,7 +88,12 @@ func ScopableResources() []string {
 // (see DecodeResourceScopes), not by a zero Scope.
 type Scope struct {
 	RepoIDs []string `json:"repo_ids,omitempty"`
-	Self    bool     `json:"self,omitempty"`
+	// Projects (repos only) names repository project labels. The loader
+	// that reads a role resolves them to repository names in the role's
+	// own org and appends those to RepoIDs; Repos and RepoAllowed read
+	// RepoIDs only, so a project nobody resolved reaches nothing.
+	Projects []string `json:"projects,omitempty"`
+	Self     bool     `json:"self,omitempty"`
 
 	// denyAll is the fail-closed sentinel. It is set ONLY by the decoder
 	// when a stored scopes value is present but unparseable. It is
@@ -128,8 +133,9 @@ type ResourceScopes map[string]Scope
 // the stored JSON column. Decoding into a struct silently drops unknown keys,
 // which enforces the closed predicate vocabulary for free.
 type scopePredicate struct {
-	RepoIDs []string `json:"repo_ids"`
-	Self    bool     `json:"self"`
+	RepoIDs  []string `json:"repo_ids"`
+	Projects []string `json:"projects"`
+	Self     bool     `json:"self"`
 }
 
 // DecodeResourceScopes parses the value stored in custom_roles.scopes.
@@ -139,7 +145,8 @@ type scopePredicate struct {
 //     behaviour; preserves backward compatibility by construction).
 //   - a JSON object       → a ResourceScopes filtered to the registry:
 //     unregistered resources are dropped (always org-wide), and each
-//     predicate keeps only the closed `repo_ids`/`self` vocabulary.
+//     predicate keeps only the closed `repo_ids`/`projects`/`self`
+//     vocabulary.
 //   - unparseable JSON    → a fail-closed deny-all map covering every
 //     scopable resource (finding 16). Never the empty/unscoped default,
 //     which would fail OPEN.
@@ -167,8 +174,9 @@ func DecodeResourceScopes(raw string) ResourceScopes {
 			continue
 		}
 		out[resource] = Scope{
-			RepoIDs: cleanScopeStrings(pred.RepoIDs),
-			Self:    pred.Self,
+			RepoIDs:  cleanScopeStrings(pred.RepoIDs),
+			Projects: cleanScopeStrings(pred.Projects),
+			Self:     pred.Self,
 		}
 	}
 	if len(out) == 0 {

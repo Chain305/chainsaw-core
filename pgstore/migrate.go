@@ -2787,6 +2787,11 @@ func (s *Store) migrateSchema() error {
 		$$`,
 		`ALTER TABLE client_credentials ADD COLUMN IF NOT EXISTS minted_by_key_id TEXT`,
 		// ---- end WP-A ----
+		// Project label of a repository (artifact-repo gap D1): a slug that
+		// groups repositories for display and storage showback. NULL is no
+		// project. It authorizes nothing except through a role's explicit
+		// repos.projects scope.
+		`ALTER TABLE repositories ADD COLUMN IF NOT EXISTS project TEXT`,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.migExec(stmt); err != nil {

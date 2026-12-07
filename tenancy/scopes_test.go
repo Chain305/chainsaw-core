@@ -171,3 +171,35 @@ func TestRepoScopeAllowed(t *testing.T) {
 		t.Fatal("DenyAllResourceScopes must deny repositories")
 	}
 }
+
+// TestSecurityGuard_ProjectsPredicateDecodeFailsClosed: a repos scope may
+// name projects (D1). A stored projects value that is not a list of strings
+// must reach no repository, never decode to unscoped; a well-formed one is
+// kept for the loader to resolve, and an unresolved project reaches nothing.
+func TestSecurityGuard_ProjectsPredicateDecodeFailsClosed(t *testing.T) {
+	for _, raw := range []string{
+		`{"repos":{"projects":"payments"}}`,
+		`{"repos":{"projects":[1]}}`,
+		`{"repos":{"repo_ids":["npm-team"],"projects":{"p":true}}}`,
+	} {
+		rs := DecodeResourceScopes(raw)
+		if rs == nil || !rs[ResourceRepos].IsDenyAll() {
+			t.Errorf("%s decoded to %+v, want deny-all", raw, rs)
+		}
+		if rs.RepoAllowed("npm-team") {
+			t.Errorf("%s reached npm-team", raw)
+		}
+	}
+	// Positive control: a well-formed predicate keeps its projects, and
+	// until resolved they reach nothing but the listed repositories.
+	rs := DecodeResourceScopes(`{"repos":{"repo_ids":["npm-team"],"projects":[" payments ","payments",""]}}`)
+	if got := rs[ResourceRepos].Projects; len(got) != 1 || got[0] != "payments" {
+		t.Fatalf("projects = %v, want [payments]", got)
+	}
+	if rs[ResourceRepos].IsDenyAll() || !rs.RepoAllowed("npm-team") || rs.RepoAllowed("payments") {
+		t.Errorf("well-formed predicate: %+v", rs)
+	}
+	if only := DecodeResourceScopes(`{"repos":{"projects":["payments"]}}`); only.RepoAllowed("npm-team") {
+		t.Error("an unresolved projects-only scope reached a repository")
+	}
+}
