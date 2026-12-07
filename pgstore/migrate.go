@@ -2792,6 +2792,29 @@ func (s *Store) migrateSchema() error {
 		// project. It authorizes nothing except through a role's explicit
 		// repos.projects scope.
 		`ALTER TABLE repositories ADD COLUMN IF NOT EXISTS project TEXT`,
+		// Supply-chain attachments on hosted versions (E4.4): one row per
+		// (org, repo, package, version, kind), kept when the version is
+		// deleted, so a re-published version accepts only the document it
+		// had. stored_at NULL is a write in flight; removed_at is set when
+		// the document's bytes went with a deleted file. anchor_path is the
+		// file the document is stored beside, fixed at first write.
+		`CREATE TABLE IF NOT EXISTS package_attachments (
+			org_id TEXT NOT NULL,
+			repository TEXT NOT NULL,
+			package_name TEXT NOT NULL,
+			canonical_name TEXT NOT NULL,
+			version TEXT NOT NULL,
+			kind TEXT NOT NULL,
+			sha256_hash TEXT NOT NULL,
+			size_bytes BIGINT NOT NULL,
+			anchor_path TEXT NOT NULL,
+			claimed_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			stored_at TIMESTAMPTZ,
+			removed_at TIMESTAMPTZ,
+			PRIMARY KEY (org_id, repository, package_name, version, kind)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_package_attachments_canonical ON package_attachments(org_id, repository, canonical_name, version)`,
+		`CREATE INDEX IF NOT EXISTS idx_package_attachments_anchor ON package_attachments(org_id, repository, anchor_path)`,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.migExec(stmt); err != nil {
