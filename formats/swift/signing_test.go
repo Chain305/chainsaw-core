@@ -8,7 +8,9 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/asn1"
+	"errors"
 	"math/big"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -311,5 +313,44 @@ func TestLoadTrustRootsMissingFile(t *testing.T) {
 	_, err := LoadTrustRoots(t.TempDir() + "/does-not-exist.pem")
 	if err == nil {
 		t.Error("missing file should error")
+	}
+}
+
+// testdata/acme.widget-1.0.0.{zip,sig} were produced by SwiftPM 6.4.2
+// (`swift package-registry publish --dry-run` with a throwaway P-256
+// identity). Its CMS has no signed attributes: the signature is over the
+// archive's SHA-256 directly.
+func TestVerifyArchiveDigest(t *testing.T) {
+	archive, err := os.ReadFile("testdata/acme.widget-1.0.0.zip")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sig, err := os.ReadFile("testdata/acme.widget-1.0.0.sig")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(archive)
+	if err := VerifyArchiveDigest(sum[:], sig); err != nil {
+		t.Fatalf("SwiftPM signature over its own archive: %v", err)
+	}
+	other := sha256.Sum256(append(archive, 0))
+	if err := VerifyArchiveDigest(other[:], sig); !errors.Is(err, ErrDigestMismatch) {
+		t.Fatalf("other archive: got %v, want ErrDigestMismatch", err)
+	}
+
+	// Signed-attributes form: the messageDigest attribute names the archive.
+	k := makeTestKeys(t)
+	attrSig := buildCMS(t, k, []byte("archive"))
+	a := sha256.Sum256([]byte("archive"))
+	if err := VerifyArchiveDigest(a[:], attrSig); err != nil {
+		t.Fatalf("signed-attributes CMS: %v", err)
+	}
+	b := sha256.Sum256([]byte("other"))
+	if err := VerifyArchiveDigest(b[:], attrSig); !errors.Is(err, ErrDigestMismatch) {
+		t.Fatalf("signed-attributes, other archive: got %v, want ErrDigestMismatch", err)
+	}
+
+	if err := VerifyArchiveDigest(sum[:], []byte("not cms")); err == nil {
+		t.Fatal("garbage signature accepted")
 	}
 }

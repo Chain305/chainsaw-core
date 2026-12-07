@@ -135,6 +135,55 @@ func (v *Verifier) Verify(archive, signature []byte, format string) (VerifyResul
 	return VerifyResult{}, ErrInvalidSignature
 }
 
+// VerifyArchiveDigest checks that a cms-1.0.0 signature covers the archive
+// whose SHA-256 is archiveSHA256, with a key from a certificate the
+// envelope carries. It does NOT evaluate the chain or any trust root: the
+// client does that against its own trust settings. It returns
+// ErrDigestMismatch when no signer covers this archive.
+//
+// SwiftPM's CMS carries no signed attributes; the signature is over the
+// archive digest itself. The signed-attributes form, whose messageDigest
+// names the archive, is accepted too.
+func VerifyArchiveDigest(archiveSHA256, signature []byte) error {
+	cms, err := parseCMSSignedData(signature)
+	if err != nil {
+		return err
+	}
+	if len(cms.SignerInfos) == 0 || len(cms.Certificates) == 0 {
+		return ErrMissingSigner
+	}
+	for _, si := range cms.SignerInfos {
+		hashed := archiveSHA256
+		if len(si.RawSignedAttributes) > 0 {
+			if !bytes.Equal(si.MessageDigest, archiveSHA256) {
+				continue
+			}
+			sum := sha256.Sum256(si.RawSignedAttributes)
+			hashed = sum[:]
+		}
+		// ponytail: tries every carried certificate instead of matching the
+		// SID; envelopes hold a handful.
+		for _, cert := range cms.Certificates {
+			if verifyDigestSignature(cert, hashed, si.Signature) {
+				return nil
+			}
+		}
+	}
+	return ErrDigestMismatch
+}
+
+// verifyDigestSignature verifies a SHA-256 based signature (the only digest
+// SwiftPM signs with) over hashed.
+func verifyDigestSignature(cert *x509.Certificate, hashed, sig []byte) bool {
+	switch pub := cert.PublicKey.(type) {
+	case *rsa.PublicKey:
+		return rsa.VerifyPKCS1v15(pub, crypto.SHA256, hashed, sig) == nil
+	case *ecdsa.PublicKey:
+		return ecdsa.VerifyASN1(pub, hashed, sig)
+	}
+	return false
+}
+
 // --- minimal CMS SignedData parser (RFC 5652) ---
 
 // This is a deliberately small subset — enough to extract the signer
