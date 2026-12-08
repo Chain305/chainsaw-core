@@ -823,6 +823,10 @@ func nullableTime(t *time.Time) any {
 
 // Update replaces an existing policy identified by id.
 func (s *Store) Update(id string, policy Policy) (Policy, error) {
+	return s.update(id, policy, nil)
+}
+
+func (s *Store) update(id string, policy Policy, after func(tx *sql.Tx, updated Policy) error) (Policy, error) {
 	if s == nil || s.sql == nil {
 		return Policy{}, errors.New("policy store unavailable")
 	}
@@ -913,26 +917,59 @@ func (s *Store) Update(id string, policy Policy) (Policy, error) {
 		routingJSON = string(b)
 	}
 
-	res, err := s.sql.DB().Exec(`UPDATE policies SET name=?, description=?, precedence=?, mode=?, status=?, updated_at=?, identifier=?, conditions=?, policy_scope=?, parameter_hash=?, decision=?, cve=?, note=?, created_by=?, created_by_principal=?, approver_id=?, kind=?, routing=?, expires_at=?, grace_days=? WHERE org_id=? AND id=?`,
-		policy.Name, policy.Description, policy.Precedence, string(policy.Mode), string(policy.Status), now, string(identifierJSON), string(conditionsJSON), string(scopeJSON), parameterHash,
-		policy.Decision, policy.CVE, policy.Note,
-		nullableString(policy.CreatedBy), nullableString(policy.CreatedByPrincipal), nullableString(policy.ApproverID), string(policy.Kind), nullableString(routingJSON),
-		nullableTime(policy.ExpiresAt), nullableInt(policy.GraceDays),
-		orgID, id)
-	if err != nil {
-		return Policy{}, policyConflictError(err)
+	write := func(q interface {
+		Exec(string, ...any) (sql.Result, error)
+		QueryRow(string, ...any) *sql.Row
+	}) error {
+		res, err := q.Exec(`UPDATE policies SET name=?, description=?, precedence=?, mode=?, status=?, updated_at=?, identifier=?, conditions=?, policy_scope=?, parameter_hash=?, decision=?, cve=?, note=?, created_by=?, created_by_principal=?, approver_id=?, kind=?, routing=?, expires_at=?, grace_days=? WHERE org_id=? AND id=?`,
+			policy.Name, policy.Description, policy.Precedence, string(policy.Mode), string(policy.Status), now, string(identifierJSON), string(conditionsJSON), string(scopeJSON), parameterHash,
+			policy.Decision, policy.CVE, policy.Note,
+			nullableString(policy.CreatedBy), nullableString(policy.CreatedByPrincipal), nullableString(policy.ApproverID), string(policy.Kind), nullableString(routingJSON),
+			nullableTime(policy.ExpiresAt), nullableInt(policy.GraceDays),
+			orgID, id)
+		if err != nil {
+			return policyConflictError(err)
+		}
+		if affected, _ := res.RowsAffected(); affected == 0 {
+			return ErrPolicyNotFound
+		}
+		// Fetch created_at from existing record
+		var createdAt time.Time
+		_ = q.QueryRow(`SELECT created_at FROM policies WHERE org_id=? AND id=?`, orgID, id).Scan(&createdAt)
+		policy.CreatedAt = createdAt
+		return nil
 	}
-	affected, _ := res.RowsAffected()
-	if affected == 0 {
-		return Policy{}, ErrPolicyNotFound
+	if after == nil {
+		if err := write(s.sql.DB()); err != nil {
+			return Policy{}, err
+		}
+		return policy, nil
 	}
-
-	// Fetch created_at from existing record
-	var createdAt time.Time
-	_ = s.sql.DB().QueryRow(`SELECT created_at FROM policies WHERE org_id=? AND id=?`, orgID, id).Scan(&createdAt)
-	policy.CreatedAt = createdAt
-
+	var writeErr error
+	if err := s.sql.WithTx(context.Background(), func(tx *sql.Tx) error {
+		if writeErr = write(tx); writeErr != nil {
+			return writeErr
+		}
+		return after(tx, policy)
+	}); err != nil {
+		if writeErr != nil {
+			return Policy{}, writeErr
+		}
+		// after (or begin/commit) failed: the row did not change, and the
+		// caller must read it as a store failure, not a bad request.
+		return Policy{}, fmt.Errorf("%w: %w", ErrPolicyStoreFailure, err)
+	}
 	return policy, nil
+}
+
+// UpdateTx is Update with after run in the same transaction as the row
+// write: an error from after rolls the update back. For changes whose audit
+// row must commit with them.
+func (s *Store) UpdateTx(id string, policy Policy, after func(tx *sql.Tx, updated Policy) error) (Policy, error) {
+	if after == nil {
+		return Policy{}, errors.New("policy: UpdateTx needs an after func")
+	}
+	return s.update(id, policy, after)
 }
 
 // Renew resets the created_at timestamp of a policy to now, effectively

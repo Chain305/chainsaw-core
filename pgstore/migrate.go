@@ -2820,6 +2820,31 @@ func (s *Store) migrateSchema() error {
 		// request build is confirmed. Self-managed GitLab needs no column:
 		// its issuer is the rule's issuer.
 		`ALTER TABLE ci_trust_rules ADD COLUMN IF NOT EXISTS allow_unverified_pr_signal BOOLEAN NOT NULL DEFAULT false`,
+		// CODEOWNERS mappings are per org (WP-AI). They were keyed by the
+		// GitHub slug alone, so any org's sync replaced every org's set, and
+		// the fetch carried the operator's GitHub token. Rows written before
+		// this column existed are DELETED, not attributed: each was fetched
+		// with that token on some tenant's behalf, possibly from a private
+		// repository, so keeping it would keep the confused deputy's output.
+		// A re-sync restores a public repository's mapping. Runs once: only
+		// while the column is missing.
+		`DO $$
+		BEGIN
+			IF NOT EXISTS (
+				SELECT 1 FROM information_schema.columns
+				WHERE table_schema = current_schema() AND table_name = 'codeowners_mappings' AND column_name = 'org_id'
+			) THEN
+				DELETE FROM codeowners_mappings;
+				ALTER TABLE codeowners_mappings ADD COLUMN org_id TEXT NOT NULL;
+			END IF;
+		END
+		$$`,
+		`CREATE INDEX IF NOT EXISTS idx_codeowners_mappings_org_repo_ordinal ON codeowners_mappings (org_id, repo_id, ordinal)`,
+		// Team webhook destination signing secrets are stored AES-GCM
+		// encrypted (siem.EncryptSecret), like webhooks.secret_ciphertext.
+		// The plaintext `secret` column is no longer written; the API could
+		// never set it, so no row is expected to carry one.
+		`ALTER TABLE team_webhook_destinations ADD COLUMN IF NOT EXISTS secret_ciphertext TEXT`,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.migExec(stmt); err != nil {

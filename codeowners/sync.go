@@ -75,7 +75,7 @@ func Sync(ctx context.Context, gh GHClient, repo string, store Store) error {
 		if lastErr != nil {
 			return fmt.Errorf("fetch CODEOWNERS for %s: %w", repo, lastErr)
 		}
-		return fmt.Errorf("CODEOWNERS not found in %s (tried %v)", repo, candidatePaths)
+		return fmt.Errorf("%w: CODEOWNERS not found in %s (tried %v)", ErrNotFound, repo, candidatePaths)
 	}
 
 	mappings, err := Parse(body)
