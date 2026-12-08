@@ -106,6 +106,7 @@ func cloneRepositoryConfigsDeep(src []RepositoryConfig) []RepositoryConfig {
 		cp.Enabled = cloneBoolPtr(repo.Enabled)
 		cp.AnonymousAccess = cloneBoolPtr(repo.AnonymousAccess)
 		cp.UploadsEnabled = cloneBoolPtr(repo.UploadsEnabled)
+		cp.PipJSONProxy = cloneBoolPtr(repo.PipJSONProxy)
 		cp.Remote = cloneRemoteConfig(repo.Remote)
 		cp.ProtectedTags = cloneStrings(repo.ProtectedTags)
 		cp.Members = cloneStrings(repo.Members)

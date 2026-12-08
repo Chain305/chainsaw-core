@@ -147,7 +147,8 @@ func isMutableDocument(format, logicalPath string) bool {
 	case "docker":
 		// v2/<name>/manifests/<ref>: a tag moves, a digest
 		// ("sha256:...") never does; tags can never contain ':'. Blobs
-		// are always digest-addressed. tags/list grows with every push.
+		// are always digest-addressed. tags/list grows with every push, a
+		// referrers list with every attachment.
 		segments := strings.Split(lower, "/")
 		if len(segments) < 4 || segments[0] != "v2" {
 			return false
@@ -156,7 +157,7 @@ func isMutableDocument(format, logicalPath string) bool {
 		if segments[n-2] == "manifests" {
 			return !strings.Contains(segments[n-1], ":")
 		}
-		return segments[n-2] == "tags" && segments[n-1] == "list"
+		return segments[n-2] == "tags" && segments[n-1] == "list" || segments[n-2] == "referrers"
 
 	case "homebrew":
 		// One homebrew repo fronts two upstreams (internal/formats/homebrew):

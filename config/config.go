@@ -668,6 +668,11 @@ type RepositoryConfig struct {
 	// RawOverwrite lets a raw-format repository replace the file at an
 	// existing path. Off (the default), each path is immutable (409).
 	RawOverwrite bool `yaml:"raw_overwrite,omitempty"`
+	// PipJSONProxy is a pip proxy repository's own PEP 691 JSON setting:
+	// true answers JSON simple pages, false serves HTML whatever the client
+	// asks for. Unset (nil), CHAINSAW_PIP_JSON_PROXY decides (default off);
+	// a value here always beats it.
+	PipJSONProxy *bool `yaml:"pip_json_proxy,omitempty"`
 	// Members are the ordered repository names a type=group repository
 	// routes to (pip, maven and gradle only). A name a hosted member
 	// claims is served by that member alone; any other name by the proxy

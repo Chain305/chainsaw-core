@@ -2763,6 +2763,25 @@ func (s *Store) migrateSchema() error {
 		`CREATE INDEX IF NOT EXISTS idx_webhook_outbox_org ON webhook_outbox(org_id)`,
 		// ---- end WP-C ----
 
+		// ---- WP-AO: malware feed snapshots (artifact-repo gap A1 step 2) ----
+		// The integrity anchor for the snapshot bytes in the blob store
+		// (internal/malwaresnap). A replica loads only an object a row
+		// names, and only when its sha256, size and entry count match the
+		// row: the bucket may be writable by more than Chainsaw. id orders
+		// the snapshots (newest = highest), never the object name or
+		// built_at. Global, not per org: the feed is the same for all.
+		`CREATE TABLE IF NOT EXISTS malware_feed_snapshots (
+			id BIGSERIAL PRIMARY KEY,
+			name TEXT NOT NULL UNIQUE,
+			sha256 TEXT NOT NULL,
+			size_bytes BIGINT NOT NULL,
+			entries INTEGER NOT NULL,
+			built_at TIMESTAMPTZ NOT NULL,
+			feed_version TEXT NOT NULL DEFAULT '',
+			created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+		)`,
+		// ---- end WP-AO ----
+
 		// ---- WP-A (F-1, D5): explicit "all repositories" on client credentials ----
 		// An empty authorized_repositories used to mean every repository, so a
 		// bug that dropped the list widened the client. "All" is now its own
@@ -2845,6 +2864,23 @@ func (s *Store) migrateSchema() error {
 		// The plaintext `secret` column is no longer written; the API could
 		// never set it, so no row is expected to carry one.
 		`ALTER TABLE team_webhook_destinations ADD COLUMN IF NOT EXISTS secret_ciphertext TEXT`,
+		// OCI referrers (artifact-repo gap B1): one row per pushed manifest
+		// naming a subject, written in the push's transaction and removed
+		// with the manifest. Every read is keyed by org and repository.
+		`CREATE TABLE IF NOT EXISTS oci_referrers (
+			org_id TEXT NOT NULL,
+			repository TEXT NOT NULL,
+			image TEXT NOT NULL,
+			subject TEXT NOT NULL,
+			digest TEXT NOT NULL,
+			artifact_type TEXT NOT NULL DEFAULT '',
+			media_type TEXT NOT NULL,
+			size_bytes BIGINT NOT NULL,
+			annotations JSONB,
+			created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+			PRIMARY KEY (org_id, repository, image, digest)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_oci_referrers_subject_order ON oci_referrers(org_id, repository, image, subject, created_at, digest)`,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.migExec(stmt); err != nil {

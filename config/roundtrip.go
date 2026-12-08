@@ -152,6 +152,7 @@ var settingsBackedFields = map[string]string{
 	"Repositories[].Cache.NegativeTTLSeconds": "repositories.cache_negative_ttl_seconds",
 	"Repositories[].Cache.MetadataTTLSeconds": "repositories.format_options",
 	"Repositories[].RawOverwrite":             "repositories.format_options",
+	"Repositories[].PipJSONProxy":             "repositories.format_options",
 	"Repositories[].ClientConfigurationGuide": "repositories.client_configuration_guide_template",
 	"Repositories[].PublicBaseURL":            "repositories.public_base_url",
 	"Repositories[].APT.Suites":               "repositories.format_options",

@@ -1660,10 +1660,13 @@ type repoFormatOptions struct {
 	ProtectedTags []string `json:"protected_tags,omitempty"`
 	// Members: a group repository's ordered member names.
 	Members []string `json:"members,omitempty"`
+	// PipJSONProxy: a pip proxy repository's own PEP 691 JSON setting;
+	// an explicit false is kept (it beats CHAINSAW_PIP_JSON_PROXY).
+	PipJSONProxy *bool `json:"pip_json_proxy,omitempty"`
 }
 
 func encodeRepoFormatOptions(repo RepositoryConfig) (string, error) {
-	if repo.APT == nil && repo.Yum == nil && repo.Cache.MetadataTTLSeconds == 0 && len(repo.ProtectedTags) == 0 && !repo.RawOverwrite && len(repo.Members) == 0 {
+	if repo.APT == nil && repo.Yum == nil && repo.Cache.MetadataTTLSeconds == 0 && len(repo.ProtectedTags) == 0 && !repo.RawOverwrite && len(repo.Members) == 0 && repo.PipJSONProxy == nil {
 		return "", nil
 	}
 	encoded, err := json.Marshal(repoFormatOptions{
@@ -1673,6 +1676,7 @@ func encodeRepoFormatOptions(repo RepositoryConfig) (string, error) {
 		ProtectedTags:      repo.ProtectedTags,
 		RawOverwrite:       repo.RawOverwrite,
 		Members:            repo.Members,
+		PipJSONProxy:       repo.PipJSONProxy,
 	})
 	if err != nil {
 		return "", fmt.Errorf("encode repository %q format options: %w", repo.Name, err)
@@ -1698,6 +1702,7 @@ func decodeRepoFormatOptions(raw string, repo *RepositoryConfig) {
 	repo.ProtectedTags = decoded.ProtectedTags
 	repo.RawOverwrite = decoded.RawOverwrite
 	repo.Members = decoded.Members
+	repo.PipJSONProxy = decoded.PipJSONProxy
 }
 
 func setSettingForOrg(store *pgstore.Store, orgID, key, value string) error {

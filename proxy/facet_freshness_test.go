@@ -734,6 +734,7 @@ func TestMutableIndexDocumentsBeyondNpmAndPip(t *testing.T) {
 		{"docker", "v2/library/nginx/manifests/latest"},
 		{"docker", "v2/myorg/team/app/manifests/1.2.3"},
 		{"docker", "v2/library/nginx/tags/list"},
+		{"docker", "v2/library/nginx/referrers/sha256:" + sha}, // grows with every attachment
 		{"maven", "org/apache/commons/commons-lang3/maven-metadata.xml"},
 		{"maven", "org/apache/commons/commons-lang3/maven-metadata.xml.sha1"},
 		{"gradle", "com/google/guava/guava/maven-metadata.xml"},

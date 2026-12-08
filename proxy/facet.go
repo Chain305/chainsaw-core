@@ -1565,6 +1565,18 @@ func ReadTransformBody(ctx context.Context, r io.Reader, sizeHint int64) ([]byte
 	return readTransformBody(ctx, r, sizeHint)
 }
 
+// ReserveTransformBudget charges n bytes of whole-document work that is not
+// a read (a parsed tree, a converted copy) to the same process-wide budget,
+// waiting for room as a read does. Call release once that memory is no
+// longer held; it is never nil and safe to call twice.
+func ReserveTransformBudget(ctx context.Context, n int) (func(), error) {
+	lease := &transformLease{}
+	if err := lease.reserve(ctx, n); err != nil {
+		return func() {}, err
+	}
+	return lease.release, nil
+}
+
 // readTransformBody reads at most maxTransformBodySize bytes, refusing
 // more with errBodyTooLarge. The buffer starts at min(sizeHint,
 // transformInitialAlloc) and grows by doubling; sizeHint is trusted once a
