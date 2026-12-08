@@ -2815,6 +2815,11 @@ func (s *Store) migrateSchema() error {
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_package_attachments_canonical ON package_attachments(org_id, repository, canonical_name, version)`,
 		`CREATE INDEX IF NOT EXISTS idx_package_attachments_anchor ON package_attachments(org_id, repository, anchor_path)`,
+		// CI OIDC phase 2 (D4): a Bitrise rule mints only when created with
+		// allow_unverified_pr_signal, until the claim that marks a pull
+		// request build is confirmed. Self-managed GitLab needs no column:
+		// its issuer is the rule's issuer.
+		`ALTER TABLE ci_trust_rules ADD COLUMN IF NOT EXISTS allow_unverified_pr_signal BOOLEAN NOT NULL DEFAULT false`,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.migExec(stmt); err != nil {
