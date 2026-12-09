@@ -658,6 +658,19 @@ func (s *LocalStorage) Remove(ctx context.Context, logicalPath string) error {
 	return nil
 }
 
+// IndexEntryPaths decodes index_entries.logical_paths: a JSON array (written
+// by index.Record, every proxied artifact) or one plain path (the hosted
+// upload writers). Splitting the array on commas yielded `["a"`, which is
+// no path at all, so discovery by coordinate found nothing usable for any
+// proxied artifact.
+func IndexEntryPaths(raw string) []string {
+	var paths []string
+	if err := json.Unmarshal([]byte(raw), &paths); err == nil {
+		return paths
+	}
+	return strings.Split(raw, ",")
+}
+
 // FindPathsByCoordinate scans repository metadata for cached logical paths matching the package/version.
 func (s *LocalStorage) FindPathsByCoordinate(ctx context.Context, packageName, version string) ([]string, error) {
 	packageName = strings.TrimSpace(packageName)
@@ -680,11 +693,11 @@ func (s *LocalStorage) FindPathsByCoordinate(ctx context.Context, packageName, v
 		defer rows.Close()
 		var paths []string
 		for rows.Next() {
-			var lp string
+			var lp sql.NullString
 			if err := rows.Scan(&lp); err != nil {
 				return nil, fmt.Errorf("scan index_entries: %w", err)
 			}
-			for _, p := range strings.Split(lp, ",") {
+			for _, p := range IndexEntryPaths(lp.String) {
 				if t := strings.TrimSpace(p); t != "" {
 					paths = append(paths, t)
 				}

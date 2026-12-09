@@ -46,16 +46,18 @@ func MatchesPolicyIdentifier(ctx EvaluationContext, p Policy) bool {
 }
 
 func matchesPolicyIdentifier(ctx EvaluationContext, p Policy) bool {
+	// An exception or allow rule lets bytes through, so its name leg
+	// matches only the package's identity (matchesPackageName).
 	if !IsException(p) {
-		return matchesIdentifier(ctx, p.Identifier)
+		return matchesIdentifierAs(ctx, p.Identifier, p.Mode == ModeAllow)
 	}
 	id := p.Identifier
 	want := strings.TrimSpace(id.TargetPackageVersion)
 	if want == "" || want == "*" {
-		return matchesIdentifier(ctx, id)
+		return matchesIdentifierAs(ctx, id, true)
 	}
 	id.TargetPackageVersion = ""
-	return matchesIdentifier(ctx, id) && ExceptionVersionEqual(ctx.RepositoryFormat, want, ctx.PackageVersion)
+	return matchesIdentifierAs(ctx, id, true) && ExceptionVersionEqual(ctx.RepositoryFormat, want, ctx.PackageVersion)
 }
 
 // ExceptionVersionEqual reports whether two version strings name the same
@@ -81,7 +83,7 @@ func ExceptionVersionEqual(format, a, b string) bool {
 		return strings.EqualFold(a, b)
 	case EcoNuGet:
 		return strings.EqualFold(trimVersionV(a), trimVersionV(b))
-	case EcoDocker, EcoAPT, EcoYum, EcoDNF, EcoHomebrew, EcoMaven:
+	case EcoDocker, EcoAPT, EcoYum, EcoDNF, EcoHomebrew, EcoMaven, EcoAPK:
 		// Tags and distro versions are opaque strings: "v1" and "1" are two
 		// different tags.
 		return a == b
@@ -166,7 +168,7 @@ func (e *Evaluator) warnNarrowedException(ctx EvaluationContext, p Policy) {
 		return
 	}
 	v := strings.TrimSpace(p.Identifier.TargetPackageVersion)
-	if v == "" || v == "*" || !matchesIdentifier(ctx, p.Identifier) {
+	if v == "" || v == "*" || !matchesIdentifierAs(ctx, p.Identifier, true) {
 		return
 	}
 	if _, seen := e.narrowedWarned.LoadOrStore(p.ID, struct{}{}); seen {

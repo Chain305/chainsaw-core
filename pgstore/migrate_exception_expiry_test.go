@@ -143,14 +143,19 @@ func TestStampLapsingLegacyExceptions(t *testing.T) {
 		}
 	}
 	p := func(s string) string { return s + "_" + nonce }
-	insert(org, p("lapsing"), "exception", "enabled", `{}`, old, nil)
-	insert(org, p("legacyvuln"), "", "enabled", `{"isVulnerable":true}`, old, nil)
-	insert(org, p("pending"), "exception", "pending_approval", `{}`, old, nil)
+	// chk_policies_exception_expires (migrate_policy_conditions.go) refuses
+	// a kind='exception' row with no expiry, so the NULL-expiry rows use
+	// the legacy allow + isVulnerable shape, which this stamp's predicate
+	// selects the same way.
+	vuln := `{"isVulnerable":true}`
+	insert(org, p("lapsing"), "", "enabled", vuln, old, nil)
+	insert(org, p("legacyvuln"), "", "enabled", vuln, old, nil)
+	insert(org, p("pending"), "", "pending_approval", vuln, old, nil)
 	insert(org, p("plainallow"), "", "enabled", `{}`, old, nil)
-	insert(org, p("young"), "exception", "enabled", `{}`, now.Add(-10*24*time.Hour), nil)
+	insert(org, p("young"), "", "enabled", vuln, now.Add(-10*24*time.Hour), nil)
 	insert(org, p("dated"), "exception", "enabled", `{}`, old, now.Add(5*24*time.Hour))
-	insert(org, p("disabled"), "exception", "disabled", `{}`, old, nil)
-	insert(agedOrg, p("agedorg"), "exception", "enabled", `{}`, old, nil)
+	insert(org, p("disabled"), "", "disabled", vuln, old, nil)
+	insert(agedOrg, p("agedorg"), "", "enabled", vuln, old, nil)
 
 	expiresOf := func(id string) *time.Time {
 		t.Helper()
@@ -206,7 +211,7 @@ func TestStampLapsingLegacyExceptions(t *testing.T) {
 
 	// One-shot: a qualifying row that appears later (an exception created
 	// after deploy that reached 30 days) must NOT be stamped by a reboot.
-	insert(org, p("later"), "exception", "enabled", `{}`, old, nil)
+	insert(org, p("later"), "", "enabled", vuln, old, nil)
 	n, err = store.stampLapsingLegacyExceptionsScoped(marker, scope, org, agedOrg)
 	if err != nil {
 		t.Fatalf("second stamp: %v", err)

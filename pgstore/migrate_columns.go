@@ -7,6 +7,9 @@ import (
 )
 
 func (s *Store) ensureEnhancedColumns() error {
+	if err := s.ensureCIRunColumn(); err != nil {
+		return err
+	}
 	if err := s.ensureClientCredentialColumns(); err != nil {
 		return err
 	}
@@ -102,6 +105,32 @@ func (s *Store) ensureEnhancedColumns() error {
 	// One claim per folded name (migrate_slug_folded_name.go). Logs and
 	// skips, never fails boot, when existing rows already collide.
 	if err := s.ensureSlugFoldedNameIndex(); err != nil {
+		return err
+	}
+	// Per-feature hooks, in this fixed order after everything above. Each
+	// lives in its own migrate_<feature>.go so its owner edits only that file.
+	if err := s.ensurePolicyConditionsSchema(); err != nil {
+		return err
+	}
+	if err := s.ensureAPKSchema(); err != nil {
+		return err
+	}
+	if err := s.ensureHelmSchema(); err != nil {
+		return err
+	}
+	if err := s.ensureEOLSchema(); err != nil {
+		return err
+	}
+	if err := s.ensureXReplicaFlightClaims(); err != nil { // migrate_xreplica_flight.go
+		return err
+	}
+	if err := s.ensureBypassClosureSchema(); err != nil {
+		return err
+	}
+	if err := s.ensureDigestIndexScoping(); err != nil { // migrate_digestidx.go, after the bypass-closure tables
+		return err
+	}
+	if err := s.ensureCIIdentityColumns(); err != nil { // migrate_wp4_ci_identity.go
 		return err
 	}
 	return nil
@@ -322,6 +351,27 @@ func (s *Store) ensureEventColumns() error {
 	// pages for an append-ordered timestamp, and no cost to HOT updates.
 	if _, err := s.migExec(`CREATE INDEX IF NOT EXISTS idx_events_recorded_at_brin ON events USING BRIN (recorded_at)`); err != nil {
 		return fmt.Errorf("events recorded_at brin index: %w", err)
+	}
+	// SIEM commit horizon (internal/siem/horizon.go): an id drawn from
+	// events_id_seq must belong to a transaction that ALREADY has an xid.
+	// A plain nextval() default runs before the INSERT assigns one, so a
+	// transaction could hold an id older than its xid and slip past the
+	// horizon. Taking pg_current_xact_id() inside the nextval argument
+	// orders the two. Changing a default is catalog-only (no table
+	// rewrite); it takes a brief ACCESS EXCLUSIVE lock, once, and the
+	// check keeps every later boot lock-free. Postgres 13+ (xid8).
+	if _, err := s.migExec(`DO $$
+DECLARE seq text := pg_get_serial_sequence('public.events', 'id');
+BEGIN
+	IF seq IS NOT NULL AND NOT EXISTS (
+		SELECT 1 FROM pg_attrdef d JOIN pg_attribute a ON a.attrelid = d.adrelid AND a.attnum = d.adnum
+		WHERE d.adrelid = 'public.events'::regclass AND a.attname = 'id'
+		  AND pg_get_expr(d.adbin, d.adrelid) LIKE '%pg_current_xact_id%'
+	) THEN
+		EXECUTE format('ALTER TABLE public.events ALTER COLUMN id SET DEFAULT nextval(CASE WHEN pg_current_xact_id() IS NOT NULL THEN %L::regclass END)', seq);
+	END IF;
+END $$`); err != nil {
+		return fmt.Errorf("events id default (xid before nextval): %w", err)
 	}
 	// intelligence_reports is rewritten in place on every rescan, and only
 	// 0.04% of those updates were HOT (179 of 416k): a full page forces a

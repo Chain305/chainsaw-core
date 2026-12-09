@@ -467,12 +467,16 @@ func TestSkipReasonsAreEnumerated(t *testing.T) {
 		// reason: a packageAge / cooldownDays gate whose keying date is
 		// absent. See TestDarkPublishDateIsRecordOnly.
 		"publish_date_unavailable": {},
+		// eol_unknown (WP6) is the third: an endOfLife / eolWithinDays rule on
+		// a coordinate with no lifecycle data. See TestSecurityGuard_WP6_EOLConditions.
+		"eol_unknown": {},
 	}
 	got := map[string]struct{}{
 		SkipReasonUnsupportedEcosystem:   {},
 		SkipReasonChecksumUnavailable:    {},
 		SkipReasonNoAdvisorySource:       {},
 		SkipReasonPublishDateUnavailable: {},
+		SkipReasonEOLUnknown:             {},
 	}
 	if len(got) != len(want) {
 		t.Errorf("expected %d distinct reasons, got %d", len(want), len(got))

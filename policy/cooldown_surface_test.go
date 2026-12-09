@@ -63,6 +63,14 @@ func TestProxyMatrix_CooldownAndPackageAgeSupportDiverge(t *testing.T) {
 				t.Errorf("apt: want packageAge=None cooldown=Partial, got packageAge=%s cooldown=%s", age, cool)
 			}
 			continue
+		case eco == EcoAPK:
+			// apk has no metadata fetcher at all: cooldown reads the .apk's
+			// Last-Modified backfill exactly as apt does (partial), and
+			// packageAge is the N1 partial every non-creation-date row is.
+			if age != SupportPartial || cool != SupportPartial {
+				t.Errorf("apk: want packageAge=Partial cooldown=Partial, got packageAge=%s cooldown=%s", age, cool)
+			}
+			continue
 		case creationDateEcos[eco]:
 			if age != SupportFull {
 				t.Errorf("%s: packageAge=%s, want full — this registry DOES expose a "+

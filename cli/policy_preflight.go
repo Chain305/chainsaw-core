@@ -107,10 +107,12 @@ ecosystem.
 Two shapes are reported separately, because the fix differs. A condition
 the matrix marks unsupported is DISCARDED by the proxy: the whole rule
 stops enforcing. A condition the matrix marks supported on an ecosystem
-with no vulnerability advisory source (apt, yum, dnf, swift, huggingface,
-cocoapods) is EVALUATED, against a signal nothing populates — so it never
-matches, and a non-match means "could not look", not "looked and found
-nothing".
+with no vulnerability advisory source (huggingface, cocoapods) is
+EVALUATED, against a signal nothing populates — so it never matches, and a
+non-match means "could not look", not "looked and found nothing". apt, yum,
+dnf and apk are judged per repository: the warning is dropped only when
+every repository of that format the rule targets sets advisory_release, and
+otherwise names the repositories to set it on.
 
 When --policy names a DIRECTORY, the sweep skips .git/node_modules/vendor
 and friends and ignores JSON/YAML that is not a policy document; anything it
@@ -263,12 +265,27 @@ func runPolicyPreflight(cmd *cobra.Command, _ []string) error {
 	// missing JSON field would deserialise to the Go zero value —
 	// silently reporting EVERY ecosystem as dark against an older
 	// proxy. One source, no skew hazard, no new server surface.
-	dark := darkAdvisoryPolicyConditions(rows, usage)
+	//
+	// apt, yum, dnf and apk are the exception that needs the server: their
+	// CVE lane is per REPOSITORY (format_options advisory_release), so the
+	// repository list decides whether the rule is dark there.
+	repos := fetchPreflightDistroRepos(client, rows, usage)
+	dark, lit := darkAdvisoryPolicyConditions(rows, usage, repos)
+	if len(lit) > 0 {
+		fmt.Fprintf(out, "\n%s vulnerability conditions judged by the distro CVE lane (advisory_release is set on every targeted repository visible to this token):\n", g.ok)
+		for _, d := range lit {
+			fmt.Fprintf(out, "  - %s: condition %s on %s %s %s (%s:%d)\n",
+				d.Rule, d.Condition, d.Ecosystem, g.dash, d.Hint, d.File, d.Line)
+		}
+	}
 	if len(dark) > 0 {
 		fmt.Fprintf(out, "\n%s conditions your policies use that CANNOT BE EVALUATED on the printed ecosystem(s):\n", g.fail)
 		for _, d := range dark {
 			fmt.Fprintf(out, "  - %s: condition %s is declared supported on %s, but %s has no vulnerability advisory source in this build (%s:%d)\n",
 				d.Rule, d.Condition, d.Ecosystem, d.Ecosystem, d.File, d.Line)
+			if d.Hint != "" {
+				fmt.Fprintf(out, "      fix: %s\n", d.Hint)
+			}
 		}
 		fmt.Fprintf(out, "  %s the rule still runs; it evaluates against an empty signal, so a non-match means \"could not look\", not \"looked and found nothing\".\n", g.dash)
 	}
@@ -334,6 +351,9 @@ type preflightConditionUse struct {
 	Line      int
 	Rule      string
 	Condition policy.ConditionType
+	// TargetRepos is the rule's scope.targetRepos (empty = every
+	// repository), read only by the distro advisory-lane check.
+	TargetRepos []string
 }
 
 // preflightInertCondition is one (rule, condition, ecosystem) triple that
@@ -344,6 +364,9 @@ type preflightInertCondition struct {
 	Rule      string
 	Condition policy.ConditionType
 	Ecosystem string
+	// Hint is the per-repository fix for a distro-lane finding (or, on a
+	// lit one, the repositories whose advisory_release lights it).
+	Hint string
 }
 
 // collectPreflightConditionUsage parses the policies under path and
@@ -387,7 +410,8 @@ func collectPreflightConditionUsage(path string) ([]preflightConditionUse, []pol
 		}
 		for _, e := range entries {
 			for _, c := range policy.ConditionsUsedBy(e.policy.Conditions) {
-				out = append(out, preflightConditionUse{File: f, Line: e.line, Rule: e.name, Condition: c})
+				out = append(out, preflightConditionUse{File: f, Line: e.line, Rule: e.name, Condition: c,
+					TargetRepos: e.policy.Scope.TargetRepos})
 			}
 		}
 	}
@@ -440,7 +464,14 @@ func inertPolicyConditions(rows []supportMatrixRowDTO, usage []preflightConditio
 // reported: EcosystemHasAdvisorySource answers true for an unknown key on
 // purpose (see advisory_lane.go), so a proxy that grew a new ecosystem is
 // never accused of a coverage gap this CLI cannot see.
-func darkAdvisoryPolicyConditions(rows []supportMatrixRowDTO, usage []preflightConditionUse) []preflightInertCondition {
+//
+// apt, yum, dnf and apk (policy.IsDistroAdvisoryLane) are judged per
+// repository: a triple there moves to the second return value ("lit")
+// only when EVERY repository the rule targets of that format declares a
+// valid advisory_release. Anything less (no repository list, a targeted
+// repository without one, a target this token cannot see, no repository
+// of the format at all) keeps it dark, with a Hint naming the fix.
+func darkAdvisoryPolicyConditions(rows []supportMatrixRowDTO, usage []preflightConditionUse, repos *[]preflightRepo) (dark, lit []preflightInertCondition) {
 	var out []preflightInertCondition
 	for _, row := range rows {
 		eco := policy.Ecosystem(strings.ToLower(strings.TrimSpace(row.Ecosystem)))
@@ -458,12 +489,27 @@ func darkAdvisoryPolicyConditions(rows []supportMatrixRowDTO, usage []preflightC
 			if len(policy.DarkAdvisoryConditions(eco, conditionsUsing(u.Condition))) == 0 {
 				continue
 			}
-			out = append(out, preflightInertCondition{
+			d := preflightInertCondition{
 				File: u.File, Line: u.Line, Rule: u.Rule,
 				Condition: u.Condition, Ecosystem: row.Ecosystem,
-			})
+			}
+			if policy.IsDistroAdvisoryLane(eco) {
+				var covered bool
+				covered, d.Hint = distroLaneCoverage(eco, u.TargetRepos, repos)
+				if covered {
+					lit = append(lit, d)
+					continue
+				}
+			}
+			out = append(out, d)
 		}
 	}
+	sortPreflightTriples(out)
+	sortPreflightTriples(lit)
+	return out, lit
+}
+
+func sortPreflightTriples(out []preflightInertCondition) {
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Ecosystem != out[j].Ecosystem {
 			return out[i].Ecosystem < out[j].Ecosystem
@@ -473,7 +519,96 @@ func darkAdvisoryPolicyConditions(rows []supportMatrixRowDTO, usage []preflightC
 		}
 		return out[i].Condition < out[j].Condition
 	})
-	return out
+}
+
+// preflightRepo is one GET /api/repos entry. AdvisoryRelease is set only
+// for a distro repository whose advisory_release the server accepted.
+type preflightRepo struct {
+	Name            string `json:"name"`
+	Format          string `json:"format"`
+	AdvisoryRelease string `json:"advisory_release"`
+}
+
+// fetchPreflightDistroRepos lists the org's repositories when, and only
+// when, a printed distro-lane row could use them. nil means "not known"
+// (request failed, no repos:read, or a response without the list) and
+// keeps every distro-lane finding dark: never a lift from a missing
+// answer.
+func fetchPreflightDistroRepos(client *APIClient, rows []supportMatrixRowDTO, usage []preflightConditionUse) *[]preflightRepo {
+	if len(usage) == 0 {
+		return nil
+	}
+	need := false
+	for _, row := range rows {
+		need = need || policy.IsDistroAdvisoryLane(policy.Ecosystem(strings.ToLower(strings.TrimSpace(row.Ecosystem))))
+	}
+	if !need {
+		return nil
+	}
+	var resp struct {
+		Repositories *[]preflightRepo `json:"repositories"`
+	}
+	if err := client.Get("/api/repos", &resp); err != nil {
+		return nil
+	}
+	return resp.Repositories
+}
+
+// distroLaneCoverage answers whether the distro CVE lane judges every
+// repository a rule targets on eco, and the hint to print either way.
+func distroLaneCoverage(eco policy.Ecosystem, targets []string, repos *[]preflightRepo) (bool, string) {
+	if repos == nil {
+		return false, fmt.Sprintf("the repository list could not be read; every %s repository this rule targets needs format_options advisory_release (e.g. debian:bookworm, rocky:9, alpine:3.20) for its CVE lane to run", eco)
+	}
+	var covered, missing []string
+	for _, r := range *repos {
+		if policy.EcosystemForFormat(strings.ToLower(strings.TrimSpace(r.Format))) != eco {
+			continue
+		}
+		if len(targets) > 0 && !targetsRepo(targets, r.Name) {
+			continue
+		}
+		if strings.TrimSpace(r.AdvisoryRelease) != "" {
+			covered = append(covered, r.Name+"="+r.AdvisoryRelease)
+		} else {
+			missing = append(missing, r.Name)
+		}
+	}
+	// A target this token cannot see (or that does not exist) is not
+	// evidence of coverage.
+	for _, t := range targets {
+		if !repoListed(*repos, t) {
+			missing = append(missing, strings.TrimSpace(t)+" (not visible to this token)")
+		}
+	}
+	sort.Strings(covered)
+	sort.Strings(missing)
+	switch {
+	case len(missing) > 0:
+		return false, "set format_options advisory_release on repository " + strings.Join(missing, ", ")
+	case len(covered) == 0:
+		return false, fmt.Sprintf("no %s repository is visible to this token; any %s repository needs format_options advisory_release for its CVE lane to run", eco, eco)
+	}
+	return true, "advisory_release " + strings.Join(covered, ", ")
+}
+
+// targetsRepo mirrors core/policy's scope match: trimmed, case-insensitive.
+func targetsRepo(targets []string, name string) bool {
+	for _, t := range targets {
+		if strings.EqualFold(strings.TrimSpace(t), strings.TrimSpace(name)) {
+			return true
+		}
+	}
+	return false
+}
+
+func repoListed(repos []preflightRepo, name string) bool {
+	for _, r := range repos {
+		if targetsRepo([]string{name}, r.Name) {
+			return true
+		}
+	}
+	return false
 }
 
 // conditionsUsing builds the minimal Conditions value that
@@ -533,13 +668,19 @@ func unknownPolicyConditions(rows []supportMatrixRowDTO, usage []preflightCondit
 			known[cond] = true
 		}
 	}
-	seen := make(map[preflightConditionUse]bool, len(usage))
+	type useKey struct {
+		file, rule string
+		line       int
+		cond       policy.ConditionType
+	}
+	seen := make(map[useKey]bool, len(usage))
 	var out []preflightConditionUse
 	for _, u := range usage {
-		if known[string(u.Condition)] || seen[u] {
+		k := useKey{u.File, u.Rule, u.Line, u.Condition}
+		if known[string(u.Condition)] || seen[k] {
 			continue
 		}
-		seen[u] = true
+		seen[k] = true
 		out = append(out, u)
 	}
 	sort.Slice(out, func(i, j int) bool {

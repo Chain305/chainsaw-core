@@ -42,6 +42,7 @@ var allProxyFormatStrings = []string{
 	"docker", "oci",
 	"apt", "yum", "dnf",
 	"homebrew",
+	"apk", "alpine", "helm",
 }
 
 // conditionProducer binds one matrix column to the whitelist that decides
@@ -118,6 +119,24 @@ var advertisedElsewhere = map[matrixCell]string{
 	{policy.ConditionCooldown, policy.EcoAPT}: "apt has no registry release date; interceptPolicyViolation " +
 		"(internal/server/server_repo_pipeline.go) backfills VersionReleaseDate from the pool file's " +
 		"cached Last-Modified (meta.ReleasedAt), so the cell is partial, not full.",
+	{policy.ConditionCooldown, policy.EcoAPK}: "apk has no registry release date; interceptPolicyViolation " +
+		"(internal/server/server_repo_pipeline.go) backfills VersionReleaseDate from the .apk's " +
+		"Last-Modified (meta.ReleasedAt), as for apt, so the cell is partial.",
+	{policy.ConditionCooldown, policy.EcoHelm}: "fetchVersionReleaseDate (internal/server/package_metadata.go) " +
+		"answers FormatHelm from the upstream index entry's `created`, and interceptPolicyViolation " +
+		"backfills meta.ReleasedAt (Last-Modified) when that is absent.",
+	{policy.ConditionPackageAge, policy.EcoAPK}:  reasonNoCreationDate("apk"),
+	{policy.ConditionPackageAge, policy.EcoHelm}: reasonNoCreationDate("helm"),
+}
+
+// reasonNoCreationDate: an N1 Partial cell with NO producer, kept Partial on
+// purpose. A packageAge rule there is evaluated and reports
+// publish_date_unavailable (SkipReasonPublishDateUnavailable); SupportNone
+// would skip the whole policy, every other condition with it.
+func reasonNoCreationDate(eco string) string {
+	return eco + " publishes no package-creation date, so nothing sets PackageReleaseDate; " +
+		"the cell stays Partial so a packageAge rule reports publish_date_unavailable " +
+		"instead of skipping the whole policy (SupportNone would)."
 }
 
 func reasonReleaseDateFetcher(format, fn string) string {
@@ -311,7 +330,7 @@ func TestPolicyAdvisoryLaneMatchesIntelligenceCoverage(t *testing.T) {
 // be acknowledged here. The union test above catches drift BETWEEN the
 // modules; this one catches a coordinated change nobody reviewed.
 func TestPolicyAdvisoryLaneDarkSetIsTheExpectedFive(t *testing.T) {
-	want := []string{"apt", "cocoapods", "dnf", "huggingface", "yum"}
+	want := []string{"apk", "apt", "cocoapods", "dnf", "helm", "huggingface", "yum"}
 	var got []string
 	for _, eco := range policy.EcosystemsWithoutAdvisorySource() {
 		got = append(got, string(eco))

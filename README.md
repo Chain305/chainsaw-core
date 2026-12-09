@@ -114,7 +114,7 @@ wherever its inputs exist.
 | Rego policy evaluation against a local bundle | ✅ | ✅ |
 | CVE / CVSS / EPSS / KEV vulnerability data | — | ✅ |
 | Licence, maintenance, provenance, capability signals | — | ✅ |
-| Registry pull-through proxy (17 ecosystems) | — | ✅ |
+| Registry pull-through proxy (19 ecosystems) | — | ✅ |
 | Org policy, exceptions, audit trail, findings triage | — | ✅ |
 | SBOM / VEX export, provenance attestation chains | — | ✅ |
 | Kubernetes admission control, publish-time gating | — | ✅ |
@@ -136,15 +136,16 @@ to mis-state what Chainsaw covers, so they are listed apart.
 |---|---|
 | Offline install guard | **5 package managers** — npm, pip, Go, Cargo, RubyGems (plus `brew`, checked online against formulae.brew.sh) |
 | Local lockfile parsing (`pr-scan`) | **12 manifest formats** across those 5 |
-| Registry proxy + risk engine | **17 ecosystems** |
+| Registry proxy + risk engine | **19 ecosystems** |
 
-The seventeen: npm, PyPI, Maven, Cargo, Composer, RubyGems, NuGet, Go, Hugging
-Face, CocoaPods, Swift, Pub (Dart), Docker/OCI, APT, Yum, DNF, Homebrew. For
+The nineteen: npm, PyPI, Maven, Cargo, Composer, RubyGems, NuGet, Go, Hugging
+Face, CocoaPods, Swift, Pub (Dart), Docker/OCI, APT, Yum, DNF, Homebrew, apk
+(Alpine), Helm. For
 Homebrew the proxy enforces only the bottle download; source builds, casks and
 taps are covered on the device (see [ecosystems.md](docs/ecosystems.md)).
 
-Coverage across them is **not uniform** — of 54 policy conditions, npm supports
-44 fully and APT supports 12, because an upstream that publishes no maintainer
+Coverage across them is **not uniform** — of 57 policy conditions, npm supports
+46 fully and APT supports 9, because an upstream that publishes no maintainer
 metadata cannot produce a maintainer signal. The matrix is compiled into the
 binary ([`policy/proxy_matrix.go`](policy/proxy_matrix.go)), queryable at
 `GET /api/policies/support-matrix`, and a rule skipped for this reason emits a

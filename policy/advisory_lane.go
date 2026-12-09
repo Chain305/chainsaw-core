@@ -198,3 +198,18 @@ func DarkAdvisoryConditions(ecosystem Ecosystem, c Conditions) []ConditionType {
 	}
 	return out
 }
+
+// IsDistroAdvisoryLane reports the ecosystems whose vulnerability lane is
+// per REPOSITORY: apt, yum, dnf and apk packages are judged against the
+// distribution release the repository declares (format_options
+// advisory_release; internal/server distro_advisory.go). They stay in the
+// dark set above, because a repository with no release declared is still
+// dark; EvaluationContext.AdvisoryAssessed lifts the marker for a
+// coordinate that lane really judged.
+func IsDistroAdvisoryLane(ecosystem Ecosystem) bool {
+	switch ecosystem {
+	case EcoAPT, EcoYum, EcoDNF, EcoAPK:
+		return true
+	}
+	return false
+}

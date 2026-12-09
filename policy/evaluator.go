@@ -2,6 +2,7 @@ package policy
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/netip"
 	"path"
@@ -12,13 +13,17 @@ import (
 	"github.com/Masterminds/semver/v3"
 
 	"github.com/chain305/chainsaw-core/depparser/origin"
-	"github.com/chain305/chainsaw-core/typosquat"
 )
 
 // EvaluationContext captures the request context for policy evaluation.
 type EvaluationContext struct {
-	Repository        string
-	RepositoryFormat  string // ecosystem format (npm, pypi, cargo, …) — enables proxy-matrix skip auditing
+	Repository       string
+	RepositoryFormat string // ecosystem format (npm, pypi, cargo, …) — enables proxy-matrix skip auditing
+	// DockerHub: the repository proxies Docker Hub, the only registry on
+	// which a bare image `nginx` is `library/nginx`. Left false (unknown),
+	// an exception or allow rule does not fold the two (over-blocks); a
+	// block rule folds them either way.
+	DockerHub         bool
 	PackageName       string
 	PackageVersion    string
 	ClientID          string
@@ -49,6 +54,21 @@ type EvaluationContext struct {
 	// package (see matchesConditions).
 	InKEV          bool
 	KEVUnavailable bool
+	// AdvisoryAssessed: the distro advisory lane (apt, yum, dnf, apk —
+	// it needs the repository's advisory_release) judged this coordinate,
+	// so the vulnerability fields above are a real verdict. For those
+	// ecosystems it suppresses the no_advisory_source marker; false keeps
+	// the marker ("not assessed"). Ignored for every other ecosystem.
+	AdvisoryAssessed bool
+	// CVEFixAvailable: whether a fixed version exists for this package's
+	// vulnerabilities. nil = unknown (no lane populated it) — a matcher
+	// must treat nil as unknown, never as false. Read by
+	// Conditions.FixAvailable once that condition has a matcher.
+	CVEFixAvailable *bool
+	// EOL: end-of-life facts for the package's release cycle. nil = no
+	// lifecycle data for this package. Read by Conditions.EndOfLife and
+	// Conditions.EOLWithinDays once they have matchers.
+	EOL *EOLFacts
 
 	// Supply chain integrity metadata
 	HasProvenance        bool   // true if provenance attestation was verified
@@ -231,6 +251,15 @@ type EvaluationContext struct {
 	OrgID string
 }
 
+// EOLFacts is a release cycle's end-of-life record (e.g. one
+// endoflife.date product/cycle row).
+type EOLFacts struct {
+	EndOfLife bool      // the cycle is past its end-of-life date
+	EOLDate   time.Time // zero = no announced date
+	Product   string
+	Cycle     string
+}
+
 // DefaultPublishVelocityThreshold24h is the threshold applied when a policy
 // sets PublishVelocityAnomaly=true but leaves PublishVelocityThreshold24h nil.
 // Chosen to match Shai-Hulud style worm bursts (hundreds of publishes per
@@ -326,6 +355,13 @@ const (
 	// a missing publish date belongs in the opt-in coverage gate,
 	// outside the evaluator.
 	SkipReasonPublishDateUnavailable = "publish_date_unavailable"
+	// SkipReasonEOLUnknown fires when a policy uses endOfLife or
+	// eolWithinDays and the coordinate has no lifecycle data (no
+	// endoflife.date product for the package, no cycle for the version,
+	// or no dataset loaded). Record-only like the two reasons above: the
+	// rule ran (RuleEvaluated=true) and did not match, because unknown is
+	// neither end-of-life nor supported.
+	SkipReasonEOLUnknown = "eol_unknown"
 )
 
 // SkipAuditor receives skip events. Implementations must be safe for
@@ -1039,6 +1075,9 @@ func (e *Evaluator) evaluatePolicies(ctx EvaluationContext, policies []Policy, e
 		// must not change.
 		e.recordDarkPublishDate(ctx, policy)
 
+		// EOL unknown. RECORD ONLY, same prohibition on a `continue`.
+		e.recordEOLUnknown(ctx, policy)
+
 		if matches := e.matchesPolicy(ctx, policy); matches {
 			action, reason := e.resolveAction(ctx, policy, now)
 			res := EvaluationResult{
@@ -1195,6 +1234,9 @@ func (e *Evaluator) recordDarkAdvisoryLane(ctx EvaluationContext, p Policy) {
 	if eco == "" {
 		return
 	}
+	if ctx.AdvisoryAssessed && IsDistroAdvisoryLane(eco) {
+		return
+	}
 	dark := DarkAdvisoryConditions(eco, p.Conditions)
 	if len(dark) == 0 {
 		return
@@ -1253,6 +1295,40 @@ func darkPublishDateConditions(ctx EvaluationContext, c Conditions) []ConditionT
 // SupportNone cell — would report the same rule as both skipped and
 // evaluated-against-a-dark-signal, which is precisely the conflation
 // the two audit actions exist to remove.
+// eolWithin reports whether the cycle is end-of-life within days of now,
+// already-EOL included. A cycle with no announced date is within no
+// window unless the dataset already marks it EOL.
+func eolWithin(f *EOLFacts, days int, now time.Time) bool {
+	if f.EndOfLife {
+		return true
+	}
+	if f.EOLDate.IsZero() {
+		return false
+	}
+	return !f.EOLDate.After(now.AddDate(0, 0, days))
+}
+
+// recordEOLUnknown emits one record-only event per policy that uses an
+// end-of-life condition on a coordinate with no lifecycle data, so "did
+// not match" is not mistaken for "supported". Same narrowings as
+// recordDarkPublishDate: the policy must use the column and target this
+// coordinate.
+func (e *Evaluator) recordEOLUnknown(ctx EvaluationContext, p Policy) {
+	if e == nil || ctx.EOL != nil || (p.Conditions.EndOfLife == nil && p.Conditions.EOLWithinDays == nil) {
+		return
+	}
+	if !matchesPolicyIdentifier(ctx, p) || !matchesScope(ctx, p.Scope) {
+		return
+	}
+	if eco := EcosystemForFormat(strings.ToLower(strings.TrimSpace(ctx.RepositoryFormat))); eco != "" && IsUnsupported(eco, ConditionEndOfLife) {
+		return // already reported as unsupported_ecosystem, policy skipped
+	}
+	if e.auditor == nil && e.logger == nil {
+		return
+	}
+	e.recordSkipEvents(ctx, p, []ConditionType{ConditionEndOfLife}, SkipReasonEOLUnknown, true)
+}
+
 func (e *Evaluator) recordDarkPublishDate(ctx EvaluationContext, p Policy) {
 	if e == nil {
 		return
@@ -1414,8 +1490,9 @@ func ExceptionExcludesMalware(p Policy) bool {
 //
 // Semantics, unchanged from the evaluator: an all-empty identifier
 // matches everything; "*" is a wildcard on every leg; the version leg
-// understands Masterminds semver constraints and falls back to
-// case-insensitive equality when either side is not parseable.
+// uses the ecosystem's registered comparator (version_compare.go) OR the
+// legacy Masterminds semver / case-insensitive equality match — this is
+// the restrictive reading (see matchesVersion).
 //
 // Callers that cannot populate a coordinate (a preview with no
 // repository in hand) must NOT leave it empty and hope — an empty
@@ -1426,6 +1503,16 @@ func MatchesIdentifier(ctx EvaluationContext, id Identifier) bool {
 }
 
 func matchesIdentifier(ctx EvaluationContext, id Identifier) bool {
+	return matchesIdentifierAs(ctx, id, false)
+}
+
+// matchesIdentifierAs is matchesIdentifier with the rule's direction:
+// permissive (an exception or an allow rule) matches only the package's
+// identity, restrictive also keeps the case-insensitive match every rule
+// has always had (see matchesPackageName); on the version leg a
+// restrictive rule matches if either ordering does, a permissive one only
+// if both do (see matchesVersion).
+func matchesIdentifierAs(ctx EvaluationContext, id Identifier, permissive bool) bool {
 	// If all identifier fields are empty, it matches everything
 	if id.TargetPackageName == "" && id.TargetPackageRepo == "" && id.TargetPackageVersion == "" {
 		return true
@@ -1441,12 +1528,12 @@ func matchesIdentifier(ctx EvaluationContext, id Identifier) bool {
 	// has no ecosystem argument" objection does not survive contact
 	// with the call site — there are exactly two callers and both are
 	// in this function.
-	if id.TargetPackageName != "" && !matchesPackageName(ctx.RepositoryFormat, ctx.PackageName, id.TargetPackageName) {
+	if id.TargetPackageName != "" && !matchesPackageName(ctx.RepositoryFormat, ctx.PackageName, id.TargetPackageName, permissive, ctx.DockerHub) {
 		return false
 	}
 
 	// Check version match (supports semver constraints)
-	if id.TargetPackageVersion != "" && !matchesVersion(ctx.PackageVersion, id.TargetPackageVersion) {
+	if id.TargetPackageVersion != "" && !matchesVersion(ctx.RepositoryFormat, ctx.PackageVersion, id.TargetPackageVersion, permissive) {
 		return false
 	}
 
@@ -1517,6 +1604,16 @@ func matchesScope(ctx EvaluationContext, scope Scope) bool {
 //
 //nolint:gocyclo // Cyclomatic complexity 133 (limit 76). Each branch matches
 func matchesConditions(ctx EvaluationContext, cond Conditions) bool {
+	// A condition with no matcher yet (pendingConditionFields) never
+	// matches: ignoring it would let the rule fire on its other fields
+	// alone — an allow rule widened, a block rule widened. validatePolicy
+	// refuses these on live policies; this covers rows saved disabled
+	// and later enabled outside the API, and every surface where
+	// detectUnsupported cannot run (no RepositoryFormat).
+	if len(pendingConditionsSet(cond)) > 0 {
+		return false
+	}
+
 	// Ecosystem narrowing — short-circuits before any other matcher so
 	// rules scoped to (e.g.) Tier-1 SLSA ecosystems never evaluate
 	// against a request from a non-matching format. Empty list = any
@@ -1581,6 +1678,34 @@ func matchesConditions(ctx EvaluationContext, cond Conditions) bool {
 	}
 	if cond.EPSSMax != nil && ctx.EPSSScore > *cond.EPSSMax {
 		return false
+	}
+
+	if len(cond.CVEIDs) > 0 && !matchesCVEIDs(ctx.CVEs, cond.CVEIDs) {
+		return false
+	}
+	if cond.FixAvailable != nil && !matchesFixAvailable(ctx, *cond.FixAvailable) {
+		return false
+	}
+
+	// End of life (core/eol, ctx.EOL). Unknown lifecycle — no product for
+	// the package or no cycle for the version — matches NEITHER polarity:
+	// `endOfLife: false` must not read "we have no data" as "supported",
+	// and `endOfLife: true` must not refuse a package nobody tracks. The
+	// rule records SkipReasonEOLUnknown instead (recordEOLUnknown). This is
+	// detection, not a fail-closed control: the dataset covers ~500
+	// products, so failing closed on unknown would refuse nearly every
+	// package. An operator who wants "known and supported only" pairs an
+	// allow on `endOfLife: false` with a default-deny.
+	if cond.EndOfLife != nil || cond.EOLWithinDays != nil {
+		if ctx.EOL == nil {
+			return false
+		}
+		if cond.EndOfLife != nil && ctx.EOL.EndOfLife != *cond.EndOfLife {
+			return false
+		}
+		if cond.EOLWithinDays != nil && !eolWithin(ctx.EOL, *cond.EOLWithinDays, time.Now()) {
+			return false
+		}
 	}
 
 	// CISA KEV, independent of CVSS: an exploited CVE is refused whatever
@@ -1737,7 +1862,7 @@ func matchesConditions(ctx EvaluationContext, cond Conditions) bool {
 
 	// Check reserved namespaces (dependency confusion protection)
 	if len(cond.ReservedNamespaces) > 0 {
-		if !matchesReservedNamespace(ctx.PackageName, cond.ReservedNamespaces) {
+		if !matchesReservedNamespaceIn(ctx.RepositoryFormat, ctx.PackageName, cond.ReservedNamespaces, ctx.DockerHub) {
 			return false
 		}
 	}
@@ -2090,50 +2215,56 @@ func matchesPattern(value, pattern string) bool {
 }
 
 // matchesPackageName is matchesPattern for the NAME leg of an
-// identifier, with one ecosystem-specific fold: on pip/pypi it applies
-// PEP 503 normalisation (lowercase, and every run of `-`, `_`, `.`
-// collapsed to a single `-`) to BOTH sides before comparing.
+// identifier, by the registry's identity rule (PackageNameKey) on BOTH
+// sides: PEP 503 on PyPI, case on NuGet/Composer/Swift/CocoaPods, case and
+// `-`/`_` on Cargo, `library/` and the host on Docker Hub, `!`
+// escaping on Go, the directory form on Maven, `%2f` on npm.
 //
-// Why it has to exist. The proxy canonicalises pip coordinates, so a
-// request the operator typed as `foo_bar` reaches the evaluator as
-// `foo-bar`. A block policy authored with the underscore spelling then
-// matches nothing, forever, with no error at save time and no signal at
-// evaluation time — a silent no-op block rule, which is the worst
-// failure this product has. PyPI itself treats the two spellings as the
-// same project (`pip install foo_bar` and `foo-bar` fetch identical
-// bytes), so folding is not a heuristic here, it is the ecosystem's own
-// identity rule.
+// Why it has to exist. The proxy checks a download under its resolver's
+// name, so a block authored as `foo_bar` (pip), `my_crate` (cargo),
+// `nginx` (docker) or `org/apache/logging/log4j/log4j-core` (maven)
+// matched nothing, forever, with no error at save time and no signal at
+// evaluation time: a silent no-op block rule, the worst failure this
+// product has.
 //
-// Why it is NOT unconditional. Separators are significant elsewhere:
-// npm `foo_bar` and `foo-bar` are two different packages owned by two
-// different people, and the same is true of maven artifactIds and Go
-// module paths. Folding there would make a block rule match a package
-// the operator never named — an over-block, and the mirror image of the
-// bug being fixed. Hence the ecosystem gate, resolved through
-// EcosystemForFormat so "pip" and "pypi" both land on EcoPyPI and
-// nothing else does.
+// Why it is direction-aware. A restrictive rule (block, quarantine,
+// monitor) keeps the case-insensitive match it always had, plus the
+// identity folds: matching a case variant of a Go module or npm package is
+// an over-block, which fails safe, and narrowing it would turn existing
+// blocks into allows. A permissive rule (an exception or an allow,
+// permissive=true) must never reach a DIFFERENT package, so on the
+// case-sensitive registries (npm, Maven, Go, RubyGems) it matches only the
+// identity: an exception for github.com/foo/x does not clear
+// github.com/Foo/x, nor one for JSONStream the separate jsonstream.
+// RubyGems, npm, Maven and Go never fold `-`/`_`. Likewise Docker's
+// `nginx` = `library/nginx` holds only on Docker Hub (dockerHub): on
+// ghcr.io or quay.io they are two images, so a permissive rule folds them
+// only when the context says the upstream is Docker Hub, while a
+// restrictive one always does.
 //
-// An empty format therefore means "no fold", i.e. today's behaviour.
-// That is fail-safe (no rule starts matching more than it did), and it
+// An empty format folds nothing beyond case, i.e. the old behaviour. That
 // is the state `chainsaw policy simulate` is in whenever the corpus row
 // has no registered repository — see the sigRepositoryFormat coverage
-// gap in internal/server/policy_simulate.go, which is where that
-// divergence between the preview and the proxy is surfaced rather than
-// left silent.
+// gap in internal/server/policy_simulate.go.
 //
 // The repo leg keeps plain matchesPattern: repository names are
-// chainsaw's own, not the registry's, and are not PEP 503 identifiers.
-func matchesPackageName(format, value, pattern string) bool {
+// chainsaw's own, not the registry's.
+func matchesPackageName(format, value, pattern string, permissive, dockerHub bool) bool {
 	if pattern == "*" {
 		return true
 	}
-	if EcosystemForFormat(strings.ToLower(strings.TrimSpace(format))) == EcoPyPI {
-		return typosquat.NormalizePyPI(value) == typosquat.NormalizePyPI(pattern)
+	hub := dockerHub || !permissive
+	v, p := PackageNameKey(format, value, hub), PackageNameKey(format, pattern, hub)
+	if v == p {
+		return true
 	}
-	return matchesPattern(value, pattern)
+	if permissive && caseSensitiveRegistry(format) {
+		return false
+	}
+	return strings.EqualFold(v, p) || strings.EqualFold(value, pattern)
 }
 
-func matchesVersion(version, constraint string) bool {
+func matchesVersion(format, version, constraint string, permissive bool) bool {
 	// "*" is the identifier wildcard, NOT a semver constraint. It has to
 	// short-circuit here to stay consistent with matchesPattern (which
 	// handles repo/name wildcards the same way): a rule targeting
@@ -2152,20 +2283,51 @@ func matchesVersion(version, constraint string) bool {
 		return true
 	}
 
-	// Try semver constraint matching
+	legacy, legacyParsed := legacyVersionMatch(version, constraint)
+
+	// The ecosystem's own ordering first, when the root binary registered
+	// one (version_compare.go): PEP 440, Maven, NuGet, deb, rpm and apk
+	// versions are mostly not semver, and the legacy path compared them
+	// by string equality, so `<2.15.0` never matched maven `2.0-beta9`.
+	// A constraint the comparator cannot decide keeps the legacy path, and
+	// is counted and logged.
+	//
+	// The comparator may widen what a rule matches, never narrow it in the
+	// direction that fails open. A restrictive rule (block, quarantine,
+	// monitor, listing hide) matches when EITHER ordering says so, so no
+	// existing rule covers fewer versions than it did under Masterminds. A
+	// permissive rule (allow) must match under BOTH whenever Masterminds
+	// can parse the pair, so no allow covers a version it did not before;
+	// where Masterminds cannot parse the version it fell back to string
+	// equality, and the comparator decides.
+	if eco, cmp := versionComparatorFor(format); cmp != nil {
+		ok, err := matchWithComparator(cmp, version, constraint)
+		if err == nil {
+			if permissive {
+				return ok && (legacy || !legacyParsed)
+			}
+			return ok || legacy
+		}
+		if !errors.Is(err, errSemverRangeSyntax) {
+			reportVersionUnparseable(eco, version, constraint, err)
+		}
+	}
+	return legacy
+}
+
+// legacyVersionMatch is the matcher before per-ecosystem comparators:
+// a Masterminds semver constraint check, else case-insensitive equality.
+// parsed reports whether Masterminds parsed both sides.
+func legacyVersionMatch(version, constraint string) (match, parsed bool) {
 	v, err := semver.NewVersion(version)
 	if err != nil {
-		// Fallback to exact match if not valid semver
-		return strings.EqualFold(version, constraint)
+		return strings.EqualFold(version, constraint), false
 	}
-
 	c, err := semver.NewConstraint(constraint)
 	if err != nil {
-		// Fallback to exact match if not valid constraint
-		return strings.EqualFold(version, constraint)
+		return strings.EqualFold(version, constraint), false
 	}
-
-	return c.Check(v)
+	return c.Check(v), true
 }
 
 // matchesEcosystemList returns true when format equals any entry in
@@ -2352,6 +2514,26 @@ func matchesIPList(ip string, patterns []string) bool {
 func isUnrestrictedScopeValue(value string) bool {
 	value = strings.TrimSpace(value)
 	return value == "*" || strings.EqualFold(value, "all")
+}
+
+// matchesReservedNamespaceIn is matchesReservedNamespace on the name as
+// requested, then on both sides in the registry's identity spelling
+// (PackageNameKey), so a namespace written `my_corp_*` (cargo),
+// `docker.io/acme/*`, `com/acme/*` (maven) or `github.com/!acme/*` (go)
+// reserves what it names. The second pass only adds spellings of the same
+// requested package, so it can never reach a different one: Docker's
+// `library/` fold applies only when dockerHub says the upstream is Hub.
+func matchesReservedNamespaceIn(format, packageName string, patterns []string, dockerHub bool) bool {
+	if matchesReservedNamespace(packageName, patterns) {
+		return true
+	}
+	keys := make([]string, 0, len(patterns))
+	for _, p := range patterns {
+		if p = strings.TrimSpace(p); p != "" {
+			keys = append(keys, PackageNameKey(format, p, dockerHub))
+		}
+	}
+	return matchesReservedNamespace(PackageNameKey(format, packageName, dockerHub), keys)
 }
 
 func matchesReservedNamespace(packageName string, patterns []string) bool {

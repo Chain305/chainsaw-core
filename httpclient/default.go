@@ -18,6 +18,7 @@ type defaultClientConfig struct {
 	transportFn         func(*http.Transport) http.RoundTripper
 	ssrfGuard           bool
 	unguardedReason     string
+	privateNetwork      bool // WithPrivateNetwork
 }
 
 // DefaultOption configures an HTTP client built by New. The name is
@@ -176,6 +177,7 @@ func New(opts ...DefaultOption) *http.Client {
 	if cfg.ssrfGuard || cfg.unguardedReason == "" {
 		d := NewSafeDialer(nil)
 		d.exemptEnvProxy = true
+		d.privateNetwork = cfg.privateNetwork
 		base.DialContext = d.DialContext
 		base.Proxy = ssrfCheckedProxy(base.Proxy)
 	} else {

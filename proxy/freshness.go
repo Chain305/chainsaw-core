@@ -159,6 +159,11 @@ func isMutableDocument(format, logicalPath string) bool {
 		}
 		return segments[n-2] == "tags" && segments[n-1] == "list" || segments[n-2] == "referrers"
 
+	case "helm":
+		// index.yaml gains every new chart version (and a repo may re-point
+		// one); chart archives and their .prov files are immutable.
+		return lower == "index.yaml"
+
 	case "homebrew":
 		// One homebrew repo fronts two upstreams (internal/formats/homebrew):
 		// api/... is formulae.brew.sh's JSON API, regenerated on every
@@ -198,6 +203,12 @@ func isMutableDocument(format, logicalPath string) bool {
 		name := baseName(lower)
 		return name == "release" || name == "inrelease" || name == "release.gpg" ||
 			strings.HasPrefix(name, "packages") || strings.HasPrefix(name, "sources")
+
+	case "apk":
+		// <branch>/<repo>/<arch>/APKINDEX.tar.gz is rewritten on every
+		// repository update; the .apk files beside it are named by
+		// <name>-<pkgver>-r<rel> and never change.
+		return baseName(lower) == "apkindex.tar.gz"
 
 	case "yum", "dnf":
 		// repodata/repomd.xml points at the current index files. Modern

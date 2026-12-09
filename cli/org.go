@@ -38,10 +38,13 @@ var orgCmd = &cobra.Command{
 	Use:     "org",
 	Aliases: []string{"organization"},
 	GroupID: GrpConfig,
-	Short:   "Manage the active organization (delete with safety gate)",
+	Short:   "Manage the active organization (export; delete with safety gate)",
 	Long: `Manage the active organization.
 
-The only verb today is ` + "`delete`" + ` — purges the org and every artifact
+` + "`export`" + ` writes the org's configuration without secrets (see
+` + "`chainsaw org export --help`" + `).
+
+` + "`delete`" + ` purges the org and every artifact
 that belongs to it (packages, repos, audit rows, exceptions, policies,
 SSO providers, members, blob store). Deletion runs behind a
 simulate-then-confirm safety gate (the W0 contract): you must first

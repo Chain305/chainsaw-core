@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/klauspost/compress/zstd"
@@ -83,8 +84,8 @@ func SetUpstreamErrorRecorder(rec func(ecosystem string)) {
 //
 // label values: known enum + "other" (cardinality bound = N+1).
 var knownEcosystemLabels = map[string]struct{}{
-	"apt": {}, "bun": {}, "cargo": {}, "cocoapods": {}, "composer": {},
-	"dnf": {}, "docker": {}, "go": {}, "gradle": {}, "homebrew": {}, "huggingface": {},
+	"apk": {}, "apt": {}, "bun": {}, "cargo": {}, "cocoapods": {}, "composer": {},
+	"dnf": {}, "docker": {}, "go": {}, "gradle": {}, "helm": {}, "homebrew": {}, "huggingface": {},
 	"maven": {}, "npm": {}, "nuget": {}, "pip": {}, "pub": {}, "raw": {},
 	"rubygems": {}, "swift": {}, "yarn": {}, "yum": {},
 }
@@ -231,6 +232,8 @@ type facet struct {
 	circuitBreaker     *CircuitBreaker
 	upstreamTracker    *UpstreamTracker
 	metadataTTL        time.Duration // read via currentMetadataTTL; written under mu
+	throttledUntil     atomic.Int64  // unix nanos; parkUpstream / parkLeft
+	throttledKind      atomic.Value  // string: the throttle that set the park
 }
 
 // NewFacet wires a proxy facet similar to ProxyFacetSupport.
@@ -487,6 +490,12 @@ func (f *facet) fetchAndStore(fetchCtx context.Context, req *Request, remote Rem
 		return nil, err
 	}
 
+	// Parked after a throttle: the upstream is not asked again until the
+	// park ends (upstream_throttle.go).
+	if left, kind := f.parkLeft(); left > 0 {
+		return f.throttled(fetchCtx, logicalPath, kind, left), nil
+	}
+
 	// Circuit breaker: fail fast when upstream is known to be down.
 	if f.circuitBreaker != nil && !f.circuitBreaker.Allow() {
 		if stale := f.tryStaleCache(fetchCtx, logicalPath); stale != nil {
@@ -529,7 +538,7 @@ func (f *facet) fetchAndStore(fetchCtx context.Context, req *Request, remote Rem
 	}
 	defer remoteResp.Body.Close()
 
-	f.recordCircuitOutcome(remoteResp.StatusCode)
+	f.recordCircuitOutcome(remoteResp)
 
 	if revalidating {
 		switch {
@@ -557,7 +566,7 @@ func (f *facet) fetchAndStore(fetchCtx context.Context, req *Request, remote Rem
 			return nil, refetchErr
 		}
 		defer remoteResp.Body.Close()
-		f.recordCircuitOutcome(remoteResp.StatusCode)
+		f.recordCircuitOutcome(remoteResp)
 	}
 
 	if handled, resp := f.handleUpstreamStatus(fetchCtx, logicalPath, cacheKey, remoteResp); handled {
@@ -575,14 +584,16 @@ func (f *facet) fetchAndStore(fetchCtx context.Context, req *Request, remote Rem
 // used to count as nothing, which is how half-open probes got stranded:
 // on a proxy whose traffic is mostly misses, the probe after a 5xx burst
 // is often a 404, and a probe with no outcome kept the breaker
-// half-open with no slots left (see CircuitBreaker.Allow). 429 alone is
-// left unrecorded: the upstream is alive but asking us to stop, and
-// closing the circuit on it would invite the traffic it refused.
-func (f *facet) recordCircuitOutcome(status int) {
-	if f.circuitBreaker == nil {
+// half-open with no slots left (see CircuitBreaker.Allow). A throttle is
+// left unrecorded — a 429, and the Maven Central stand-off's locally
+// answered 503: the upstream is alive but asking us to stop, and closing
+// the circuit on it would invite the traffic it refused, while opening it
+// would swap the throttle's message for "circuit breaker open".
+func (f *facet) recordCircuitOutcome(resp *http.Response) {
+	if f.circuitBreaker == nil || upstreamThrottle(resp) != "" {
 		return
 	}
-	switch {
+	switch status := resp.StatusCode; {
 	case status >= 500:
 		f.circuitBreaker.RecordFailure()
 	case status != http.StatusTooManyRequests:
@@ -633,6 +644,14 @@ func (f *facet) handleUpstreamStatus(fetchCtx context.Context, logicalPath, cach
 	// as the artifact.
 	if remoteResp.StatusCode == http.StatusPartialContent {
 		return true, &Response{StatusCode: http.StatusBadGateway, Headers: make(http.Header)}
+	}
+
+	// Throttled (upstream_throttle.go): park the upstream, then serve the
+	// copy we hold as for a 5xx, or refuse with the reason.
+	if kind := upstreamThrottle(remoteResp); kind != "" {
+		wait, _ := retryAfter(remoteResp.Header.Get("Retry-After"), time.Now())
+		f.parkUpstream(kind, wait)
+		return true, f.throttled(fetchCtx, logicalPath, kind, wait)
 	}
 
 	if remoteResp.StatusCode >= 500 {
@@ -900,7 +919,11 @@ func (f *facet) fetchFromRemote(ctx context.Context, remote RemoteDefinition, lo
 	if q, _ := ctx.Value(upstreamQueryKey{}).(string); q != "" {
 		remoteURL += "?" + q
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, remoteURL, nil)
+	method := http.MethodGet
+	if m, _ := ctx.Value(upstreamMethodKey{}).(string); m != "" {
+		method = m
+	}
+	req, err := http.NewRequestWithContext(ctx, method, remoteURL, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -1291,6 +1314,7 @@ func (f *facet) UpdateRemote(remote RemoteDefinition) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.remote = guardRemoteHeaders(sanitizeRemoteDefinition(remote))
+	f.throttledUntil.Store(0) // a new remote is not the one that throttled us
 }
 
 func (f *facet) UpdateNegative(cache *cache.NegativeCache) {
@@ -1694,6 +1718,40 @@ func encodeTransformedPayload(data []byte, encoding string) (io.Reader, error) {
 // upstreamQueryKey carries a sanitised query string to fetchFromRemote.
 type upstreamQueryKey struct{}
 
+// upstreamMethodKey carries the method fetchFromRemote sends; GET when unset.
+type upstreamMethodKey struct{}
+
+// UpstreamHeader is implemented by the facet NewFacet returns: a HEAD of
+// logicalPath upstream, with the headers a GET would send, never cached
+// and never served to a client. Docker Hub counts a manifest GET as a pull
+// and a HEAD as none, so a caller that needs only a header (a manifest's
+// Docker-Content-Digest) asks this. Kept off Facet, as MetadataTTLUpdater.
+type UpstreamHeader interface {
+	Head(ctx context.Context, logicalPath string) (*Response, error)
+}
+
+// Head implements UpstreamHeader.
+func (f *facet) Head(ctx context.Context, logicalPath string) (*Response, error) {
+	remote := f.currentRemote()
+	if remote.BaseURL == nil || remote.Client == nil {
+		return nil, errors.New("repository upstream unavailable")
+	}
+	if f.circuitBreaker != nil && !f.circuitBreaker.Allow() {
+		return nil, ErrCircuitOpen
+	}
+	resp, err := f.fetchWithRetry(context.WithValue(ctx, upstreamMethodKey{}, http.MethodHead), remote, strings.TrimPrefix(logicalPath, "/"), http.Header{})
+	if err != nil {
+		if f.circuitBreaker != nil {
+			f.circuitBreaker.RecordNetworkFailure(err)
+		}
+		recordUpstreamError(f.format)
+		return nil, err
+	}
+	resp.Body.Close()
+	f.recordCircuitOutcome(resp)
+	return &Response{StatusCode: resp.StatusCode, Headers: cloneHeader(resp.Header)}, nil
+}
+
 // dockerManifestAccept is every manifest media type, schema1 last. A tag
 // fetched with a narrow client's Accept cached a single-platform manifest
 // (or a 404) for every client after it.
@@ -1808,7 +1866,7 @@ func (f *facet) fetchTagsPage(ctx context.Context, req *Request, logicalPath, qu
 		return nil, err
 	}
 	defer resp.Body.Close()
-	f.recordCircuitOutcome(resp.StatusCode)
+	f.recordCircuitOutcome(resp)
 	if resp.StatusCode != http.StatusOK {
 		return &Response{StatusCode: resp.StatusCode, Headers: cloneHeader(resp.Header)}, nil
 	}

@@ -34,32 +34,34 @@ reach further — Maven `pom.xml`, Gradle (`build.gradle`, `build.gradle.kts`,
 Hex, Julia, SBT and C dependency formats. Those feed SBOM generation and
 server-side scanning rather than the local `pr-scan` path.
 
-## 3. The registry proxy and risk engine — 17 ecosystems
+## 3. The registry proxy and risk engine — 19 ecosystems
 
 Coverage is **not uniform**, and pretending otherwise would be the dishonest
-way to present this. Of the **54 policy conditions**, each ecosystem
+way to present this. Of the **57 policy conditions**, each ecosystem
 supports a different subset — an upstream that publishes no maintainer metadata
 cannot produce a maintainer signal.
 
 | Ecosystem | Full | Partial | Not supported |
 |---|---:|---:|---:|
-| npm | 44 | 4 | 6 |
-| PyPI | 45 | 4 | 5 |
-| Maven | 19 | 16 | 19 |
-| Cargo | 35 | 3 | 16 |
-| Composer | 35 | 4 | 15 |
-| RubyGems | 37 | 5 | 12 |
-| NuGet | 24 | 12 | 18 |
-| Go | 29 | 2 | 23 |
-| Hugging Face | 20 | 3 | 31 |
-| CocoaPods | 25 | 3 | 26 |
-| Swift | 20 | 9 | 25 |
-| Pub (Dart) | 18 | 12 | 24 |
-| Docker / OCI | 15 | 2 | 37 |
-| APT | 12 | 2 | 40 |
-| Yum | 13 | 2 | 39 |
-| DNF | 13 | 2 | 39 |
-| Homebrew | 14 | 5 | 35 |
+| npm | 46 | 5 | 6 |
+| PyPI | 47 | 5 | 5 |
+| Maven | 21 | 17 | 19 |
+| Cargo | 37 | 4 | 16 |
+| Composer | 37 | 5 | 15 |
+| RubyGems | 39 | 6 | 12 |
+| NuGet | 26 | 13 | 18 |
+| Go | 31 | 3 | 23 |
+| Hugging Face | 22 | 3 | 32 |
+| CocoaPods | 27 | 3 | 27 |
+| Swift | 22 | 9 | 26 |
+| Pub (Dart) | 20 | 12 | 25 |
+| Docker / OCI | 17 | 3 | 37 |
+| APT | 9 | 8 | 40 |
+| Yum | 10 | 8 | 39 |
+| DNF | 10 | 8 | 39 |
+| Homebrew | 16 | 6 | 35 |
+| apk | 1 | 9 | 47 |
+| Helm | 2 | 9 | 46 |
 
 **Partial** means the condition is wired but the underlying signal is
 incomplete in practice — Swift licence-to-SPDX mapping, for example, or
@@ -77,6 +79,16 @@ digest, bottle attestations and install analytics. There is no malware feed,
 no per-package publisher (so no maintainer or takeover signal), no typosquat
 surface in curated homebrew-core, and no CVE source for casks.
 
+**Helm is narrow by design.** Classic HTTP chart repositories (`index.yaml` +
+`.tgz`) have no advisory or malware feed anywhere (OSV defines no Helm
+ecosystem), so the vulnerability lanes are absent, never clean. What the proxy
+enforces is identity: refused versions (quarantine, known malware, a
+version-pinned block) are removed from the served `index.yaml`, every chart is
+fetched only from the URL its upstream index declared and refused unless its
+bytes match the index `digest`, and a download is judged by the normal policy
+pipeline. Charts are never rendered. Helm charts pulled over OCI go through a
+`docker` repository and are reported "not assessed", never clean.
+
 This table is compiled into the binary
 ([`policy/proxy_matrix.go`](../policy/proxy_matrix.go)) rather than kept as
 prose, and a drift test asserts it matches the published matrix
@@ -90,7 +102,7 @@ on an unsupported condition, and at evaluation time a rule skipped for this
 reason emits a `policy.rule.skipped` audit event — so an inert rule is visible
 rather than silent.
 
-## The 54 policy conditions
+## The 57 policy conditions
 
 ```
 Scorecard                           HasHiddenUnicode                    EnvVarAccess
@@ -111,7 +123,14 @@ MaliciousIOC                        UsesEval                            MCPServe
 BuildRsExecutes                     NetworkAccess                       PromptTemplateInjection
 PublisherChanged                    ShellAccess                         MaintainerAccountAge
 VersionAnomaly                      FilesystemAccess                    NonRegistrySource
+CVEIDs                              FixAvailable                        EndOfLife
 ```
+
+`CVEIDs` and `FixAvailable` (the `cveIds` and `fixAvailable` conditions)
+ride the CVE lane and are supported wherever the CVE column is. `EndOfLife`
+(the `endOfLife` and `eolWithinDays` conditions) is declared ahead of its
+matcher and is "not supported" on every row: the server refuses it on an
+enabled policy, and a stored rule that sets it never matches.
 
 `NonRegistrySource` (the `nonRegistrySource`, `nonRegistrySourceUnpinned` and
 `nonRegistryOriginNotIn` conditions) is "not supported" on every row on

@@ -509,8 +509,27 @@ var tenantLookup = func(ctx context.Context, name string) ([]net.IP, error) {
 // CHAINSAW_ALLOW_PRIVATE_UPSTREAMS (see ClassifyOutboundIP). The dial-time
 // guard still runs; this only stops a bad destination being stored.
 func CheckTenantHost(ctx context.Context, host string, lookup func(string) ([]net.IP, error)) error {
+	return checkTenantHost(ctx, host, lookup, false)
+}
+
+// checkTenantHost is CheckTenantHost; privateOK also passes
+// IsPrivateNetworkIP addresses (CheckPrivateNetworkHost).
+func checkTenantHost(ctx context.Context, host string, lookup func(string) ([]net.IP, error), privateOK bool) error {
 	h := strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(host), "["), "]")
-	if err := CheckTenantHostName(host); err != nil || net.ParseIP(h) != nil {
+	if ip := net.ParseIP(h); ip != nil && privateOK && IsPrivateNetworkIP(ip) {
+		return nil
+	}
+	name := rootedName(h)
+	if privateOK && net.ParseIP(h) == nil {
+		// An operator-listed name: corp.internal or a single label is what
+		// a private host is called, looked up on the operator's own search
+		// path. Only the fixed internal names stay refused on the name; the
+		// resolved addresses decide the rest.
+		if _, fixed := reservedHostnames[strings.TrimSuffix(strings.ToLower(h), ".")]; fixed {
+			return nameRefusal(host, "reserved internal name")
+		}
+		name = h
+	} else if err := CheckTenantHostName(host); err != nil || net.ParseIP(h) != nil {
 		return err
 	}
 	var ips []net.IP
@@ -518,13 +537,13 @@ func CheckTenantHost(ctx context.Context, host string, lookup func(string) ([]ne
 	if lookup != nil {
 		ips, err = lookup(h) // test seam: the stub is keyed on the name
 	} else {
-		ips, err = tenantLookup(ctx, rootedName(h))
+		ips, err = tenantLookup(ctx, name)
 	}
 	if err != nil || len(ips) == 0 {
 		return unresolved(host, err)
 	}
 	for _, ip := range ips {
-		if v := ClassifyOutboundIP(ip); v.Blocked {
+		if v := ClassifyOutboundIP(ip); v.Blocked && !(privateOK && IsPrivateNetworkIP(ip)) {
 			return dialRefusal(ip, host, cidrRule{reason: v.Reason, class: blockReserved})
 		}
 	}
@@ -563,6 +582,10 @@ type SafeDialer struct {
 	// hook (raw transports, SafeNetDial) must not exempt it: a direct
 	// request to the proxy's address would then reach it unchecked.
 	exemptEnvProxy bool
+
+	// privateNetwork releases IsPrivateNetworkIP addresses (never metadata,
+	// link-local or loopback). Set only by New(WithPrivateNetwork(reason)).
+	privateNetwork bool
 
 	// lookup replaces the resolver in tests, so a name can be made to
 	// resolve to an internal address without a stub DNS server.
@@ -702,7 +725,7 @@ func (d *SafeDialer) DialContext(ctx context.Context, network, addr string) (net
 
 	// Fast path: if host is already a literal IP, no resolution needed.
 	if ip := net.ParseIP(host); ip != nil {
-		if rule := classifyIP(ip); !rule.allowedGiven(private, cgnat) {
+		if rule := classifyIP(ip); !rule.allowedGiven(private, cgnat) && !(d.privateNetwork && IsPrivateNetworkIP(ip)) {
 			return nil, dialRefusal(ip, host, rule)
 		}
 		return inner.DialContext(ctx, network, net.JoinHostPort(ip.String(), port))
@@ -710,10 +733,12 @@ func (d *SafeDialer) DialContext(ctx context.Context, network, addr string) (net
 
 	// Resolve with the context-aware resolver so cancellation propagates.
 	name := host
-	if !private {
+	if !private && !d.privateNetwork {
 		// With the override off nothing internal is dialable, so a
 		// cluster-shaped or disguised name is refused unasked, and the
-		// rest are looked up rooted (no search-path walk to time).
+		// rest are looked up rooted (no search-path walk to time). A
+		// WithPrivateNetwork client dials one operator-named host, whose
+		// name may well be single-label; its addresses are checked below.
 		if reason := nameShapeRefusal(host); reason != "" {
 			return nil, nameRefusal(host, reason)
 		}
@@ -751,7 +776,7 @@ func (d *SafeDialer) DialContext(ctx context.Context, network, addr string) (net
 		if !isV4 && !wantV6 {
 			continue
 		}
-		if rule := classifyIP(ip); !rule.allowedGiven(private, cgnat) {
+		if rule := classifyIP(ip); !rule.allowedGiven(private, cgnat) && !(d.privateNetwork && IsPrivateNetworkIP(ip)) {
 			// Overwrite unconditionally: when a name resolves to a mix of
 			// unreachable-public and blocked-internal answers, the SSRF
 			// refusal is the one the caller (and IsSSRFBlocked-driven

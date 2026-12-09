@@ -2,44 +2,59 @@ package xreplicaflight
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
 	"time"
 )
 
-// PGFlight is the Postgres-advisory-lock-backed Flight implementation.
+// PGFlight is the Postgres-backed Flight implementation: a claim row with
+// a lease, never a lock held across fn.
 //
-// Coordination protocol:
+// Coordination protocol (docs/PLANS_INTELLIGENCE.md#plan-scan-backpressure,
+// M1-B):
 //
-//  1. Hash the key to a 64-bit namespace (split into two int32s for
-//     pg_advisory_xact_lock(hi, lo)). Collision is a false contention,
-//     not a correctness issue — two unrelated keys that hash to the
-//     same lock will serialize instead of running concurrently.
+//  1. Hash the key to 64 bits (lock_key). A collision is a false
+//     contention, not a correctness issue.
 //
-//  2. BEGIN a dedicated transaction and try pg_try_advisory_xact_lock.
-//     If true, the caller is the leader: run fn, COMMIT (which
-//     releases the lock), return fn's result.
+//  2. Claim: one autocommit INSERT ... ON CONFLICT that takes the row when
+//     it is absent or its lease has expired. A returned row makes the
+//     caller the leader. The statement returns its connection to the pool
+//     at once.
 //
-//  3. If pg_try_advisory_xact_lock returned false, the caller is a
-//     follower. Set a per-statement timeout, issue the blocking
-//     pg_advisory_xact_lock. When it returns, the leader has
-//     released — immediately COMMIT (we don't want to re-run fn,
-//     only to re-read the cache) and call peek.
+//  3. Leader: run fn with NO connection held, then delete its own claim
+//     (holder matches), so a follower stops waiting.
 //
-// We use the *_xact_lock variants so the lock is released automatically
-// on commit or rollback. The session-scoped pg_advisory_lock variant
-// would leak the lock if the replica crashed before explicit unlock.
+//  4. Follower: poll the claim with short queries until it is gone or
+//     expired, then call peek. Each poll borrows a connection for one
+//     statement.
+//
+// It replaced a transaction-scoped advisory lock: the leader kept its
+// transaction, and so one pooled connection, for the whole of fn (the
+// upstream fan-out, seconds to a minute), and a follower held another for
+// its blocking wait. N concurrent scans pinned N connections, so the pool
+// ceiling became a hidden concurrency ceiling for every other caller.
+//
+// The lease is the caller's timeout. A leader slower than that loses the
+// claim to the next caller, which then runs fn too: duplicate upstream
+// work, never a wrong answer. A leader that dies leaves its row until the
+// lease expires; followers then see ErrLeaderCrashed and retry.
 type PGFlight struct {
 	db  *sql.DB
 	log *slog.Logger
 }
 
+// pollInterval is how often a follower re-checks the claim.
+var pollInterval = 50 * time.Millisecond
+
 // NewPG constructs a PGFlight. Pass the writable *sql.DB from the
-// shared pgstore. A nil logger falls back to slog.Default.
+// shared pgstore (its migrations create xreplica_flight_claims). A nil
+// logger falls back to slog.Default.
 func NewPG(db *sql.DB, log *slog.Logger) *PGFlight {
 	if log == nil {
 		log = slog.Default()
@@ -47,7 +62,7 @@ func NewPG(db *sql.DB, log *slog.Logger) *PGFlight {
 	return &PGFlight{db: db, log: log}
 }
 
-// Do implements Flight against Postgres advisory locks.
+// Do implements Flight against the claim table.
 func (p *PGFlight) Do(
 	ctx context.Context,
 	key string,
@@ -63,90 +78,70 @@ func (p *PGFlight) Do(
 	if timeout <= 0 {
 		timeout = 30 * time.Second
 	}
-	hi, lo := hashKey(key)
+	lockKey := claimKey(key)
+	holder := newHolder()
 
-	// Leader attempt: separate transaction scoped to the duration of
-	// fn. COMMIT at the end releases the lock.
-	tx, err := p.db.BeginTx(ctx, nil)
-	if err != nil {
-		// If we can't even open a tx, fall through and run fn directly
-		// — we'd rather do N upstream fetches than fail the Scan.
-		p.log.Debug("xreplicaflight: BeginTx failed, running fn directly", "err", err)
+	var got string
+	err := p.db.QueryRowContext(ctx, `INSERT INTO xreplica_flight_claims (lock_key, holder, expires_at)
+		VALUES ($1, $2, now() + $3 * interval '1 millisecond')
+		ON CONFLICT (lock_key) DO UPDATE SET holder = EXCLUDED.holder, expires_at = EXCLUDED.expires_at
+		WHERE xreplica_flight_claims.expires_at <= now()
+		RETURNING holder`, lockKey, holder, timeout.Milliseconds()).Scan(&got)
+	switch {
+	case err == nil:
+		// Leader. fn runs with no connection checked out.
+		defer p.release(lockKey, holder)
+		return fn(ctx)
+	case errors.Is(err, sql.ErrNoRows):
+		return p.waitAndPeek(ctx, lockKey, timeout, peek)
+	default:
+		// No claim table, pool exhausted, DB down: we'd rather do N
+		// upstream fetches than fail the Scan.
+		p.log.Debug("xreplicaflight: claim failed, running fn directly", "err", err)
 		return fn(ctx)
 	}
-
-	var acquired bool
-	if err := tx.QueryRowContext(ctx, `SELECT pg_try_advisory_xact_lock($1, $2)`, hi, lo).Scan(&acquired); err != nil {
-		_ = tx.Rollback()
-		p.log.Debug("xreplicaflight: pg_try_advisory_xact_lock failed, running fn directly", "err", err)
-		return fn(ctx)
-	}
-
-	if acquired {
-		// Leader path.
-		result, fnErr := fn(ctx)
-		// Always COMMIT to release the lock, even if fn errored — we
-		// don't want followers blocked on a permanently-held lock.
-		if cErr := tx.Commit(); cErr != nil {
-			p.log.Warn("xreplicaflight: leader commit failed (lock released on connection close)", "err", cErr)
-		}
-		return result, fnErr
-	}
-
-	// Follower path: we already opened a tx but didn't get the lock.
-	// Roll it back cleanly before the blocking wait so we don't hold
-	// a transaction slot while we wait.
-	_ = tx.Rollback()
-
-	return p.waitAndPeek(ctx, hi, lo, timeout, peek)
 }
 
-// waitAndPeek is the follower path. It opens a fresh short-lived
-// transaction, sets statement_timeout, issues the blocking
-// pg_advisory_xact_lock, and on success immediately commits (releasing
-// the lock) before calling peek.
+// release drops this caller's claim. A failure leaves the row to expire.
+func (p *PGFlight) release(lockKey int64, holder string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := p.db.ExecContext(ctx, `DELETE FROM xreplica_flight_claims WHERE lock_key = $1 AND holder = $2`,
+		lockKey, holder); err != nil {
+		p.log.Warn("xreplicaflight: release failed; the claim expires on its lease", "err", err)
+	}
+}
+
+// waitAndPeek is the follower path: poll until the leader's claim is gone
+// or expired, then re-read the cache via peek.
 func (p *PGFlight) waitAndPeek(
 	ctx context.Context,
-	hi, lo int32,
+	lockKey int64,
 	timeout time.Duration,
 	peek func(ctx context.Context) (any, error),
 ) (any, error) {
-	tx, err := p.db.BeginTx(ctx, nil)
-	if err != nil {
-		return nil, fmt.Errorf("xreplicaflight: follower BeginTx: %w", err)
-	}
-	// statement_timeout must be LOCAL so it only applies to this tx.
-	// Postgres accepts integer milliseconds via a literal.
-	ms := timeout.Milliseconds()
-	if ms <= 0 {
-		ms = 1
-	}
-	if _, err := tx.ExecContext(ctx, fmt.Sprintf(`SET LOCAL statement_timeout = %d`, ms)); err != nil {
-		_ = tx.Rollback()
-		return nil, fmt.Errorf("xreplicaflight: set statement_timeout: %w", err)
-	}
-
-	// Blocking wait — will return when the leader commits, the
-	// statement_timeout expires, or ctx is cancelled (pg's own
-	// statement-level cancellation is wired through the driver).
-	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock($1, $2)`, hi, lo); err != nil {
-		_ = tx.Rollback()
-		if isTimeoutErr(err) {
+	deadline := time.Now().Add(timeout)
+	for {
+		var held bool
+		err := p.db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM xreplica_flight_claims
+			WHERE lock_key = $1 AND expires_at > now())`, lockKey).Scan(&held)
+		if err != nil {
+			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+				return nil, err
+			}
+			return nil, fmt.Errorf("xreplicaflight: wait for leader: %w", err)
+		}
+		if !held {
+			break
+		}
+		if !time.Now().Before(deadline) {
 			return nil, ErrFlightTimeout
 		}
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return nil, err
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(min(pollInterval, time.Until(deadline))):
 		}
-		return nil, fmt.Errorf("xreplicaflight: wait for leader: %w", err)
-	}
-
-	// We now hold the lock briefly — release it immediately so the
-	// next follower isn't blocked on our peek. Commit is the release
-	// path for xact-scoped locks.
-	if err := tx.Commit(); err != nil {
-		// Non-fatal: the lock will release when the connection goes
-		// back to the pool (connection reset == session end).
-		p.log.Debug("xreplicaflight: follower commit failed", "err", err)
 	}
 
 	// Re-read the cache. If peek returns nil, signal ErrLeaderCrashed
@@ -161,6 +156,20 @@ func (p *PGFlight) waitAndPeek(
 		return nil, ErrLeaderCrashed
 	}
 	return result, nil
+}
+
+// claimKey folds hashKey's two halves into the table's BIGINT key.
+func claimKey(key string) int64 {
+	hi, lo := hashKey(key)
+	return int64(hi)<<32 | int64(uint32(lo))
+}
+
+// newHolder names one claim, so a leader whose lease was taken over never
+// deletes its successor's row.
+func newHolder() string {
+	var b [12]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
 }
 
 // hashKey derives two 32-bit halves from a SHA-256 prefix of the key.
@@ -182,33 +191,6 @@ func hashKey(key string) (int32, int32) {
 	hi := int32(binary.BigEndian.Uint32(sum[0:4]))
 	lo := int32(binary.BigEndian.Uint32(sum[4:8]))
 	return hi, lo
-}
-
-// isTimeoutErr recognises the Postgres statement_timeout SQLSTATE.
-// Code "57014" = query_canceled. pgx surfaces it via its PgError type,
-// but the stdlib sql package abstracts the driver layer, so we match
-// on the error message instead of importing pgx here (keeping this
-// package driver-agnostic matches the rest of internal/*).
-func isTimeoutErr(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := err.Error()
-	// "canceling statement due to statement timeout" — the canonical
-	// message pg emits on statement_timeout.
-	return contains(msg, "statement timeout") || contains(msg, "query_canceled") || contains(msg, "57014")
-}
-
-func contains(haystack, needle string) bool {
-	if len(needle) == 0 {
-		return true
-	}
-	for i := 0; i+len(needle) <= len(haystack); i++ {
-		if haystack[i:i+len(needle)] == needle {
-			return true
-		}
-	}
-	return false
 }
 
 // Ensure PGFlight satisfies Flight at compile time.

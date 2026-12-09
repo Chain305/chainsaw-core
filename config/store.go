@@ -69,6 +69,7 @@ const (
 	settingReleaseExemptScopes      = "release.exempt_scopes"
 	settingReleaseExemptions        = "release.exemptions"
 	settingReleaseCVEFixRelease     = "release.cve_fix_release"
+	settingIndexFilterVulnerable    = "index_filter.vulnerable"
 	settingIndexPath                = "index.path"
 	settingExceptionsPath           = "exceptions.path"
 	settingExceptionAge             = "exception.age"
@@ -140,6 +141,8 @@ const (
 	settingDockerLayerMode              = "hooks.docker_layer.mode"
 	settingDockerLayerSizeCapBytes      = "hooks.docker_layer.size_cap_bytes"
 	settingDockerLayerTimeoutSeconds    = "hooks.docker_layer.timeout_seconds"
+	settingDockerLayerOSCVEMode         = "hooks.docker_layer.os_cve_mode"
+	settingDockerLayerOSCVEExclude      = "hooks.docker_layer.os_cve_exclude_packages"
 	settingTrivialMaxConcurrentScans    = "hooks.trivial.max_concurrent_scans"
 	// settingRemoteDefaults carries the whole `remotes:` map as one JSON
 	// row. Per-format keys would multiply with every new ecosystem and
@@ -273,6 +276,8 @@ func applySettingsOverlay(cfg *Config, settings settingMap) {
 	settings.overlayString(settingDockerLayerMode, &cfg.Hooks.DockerLayer.Mode)
 	settings.overlayInt64(settingDockerLayerSizeCapBytes, &cfg.Hooks.DockerLayer.SizeCapBytes)
 	settings.overlayInt(settingDockerLayerTimeoutSeconds, &cfg.Hooks.DockerLayer.TimeoutSeconds)
+	settings.overlayString(settingDockerLayerOSCVEMode, &cfg.Hooks.DockerLayer.OSCVEMode)
+	settings.overlayString(settingDockerLayerOSCVEExclude, &cfg.Hooks.DockerLayer.OSCVEExclude)
 
 	// clamav + shared data sources
 	settings.overlayBoolPtr(settingClamAVEnabled, &cfg.ClamAV.Enabled)
@@ -343,6 +348,7 @@ func applySettingsOverlay(cfg *Config, settings settingMap) {
 	settings.overlayCommaList(settingReleaseExemptScopes, &cfg.ReleasePolicy.ExemptScopes)
 	settings.overlayCommaList(settingReleaseExemptions, &cfg.ReleasePolicy.Exemptions)
 	settings.overlayBoolPtr(settingReleaseCVEFixRelease, &cfg.ReleasePolicy.CVEFixRelease)
+	settings.overlayBoolPtr(settingIndexFilterVulnerable, &cfg.IndexFilter.Vulnerable)
 	settings.overlayBoolPtr(settingBlockingMode, &cfg.BlockingMode)
 	settings.overlayBoolPtr(settingRepositoryAllowAnonymous, &cfg.RepositoryAnonymousAccess)
 	settings.overlayRemoteDefaults(settingRemoteDefaults, &cfg.Remotes)
@@ -634,6 +640,12 @@ func saveFeatureSettings(set settingSetter, cfg *Config) error {
 	if err := set(settingDockerLayerTimeoutSeconds, strconv.Itoa(cfg.Hooks.DockerLayer.TimeoutSeconds)); err != nil {
 		return err
 	}
+	if err := set(settingDockerLayerOSCVEMode, cfg.Hooks.DockerLayer.OSCVEMode); err != nil {
+		return err
+	}
+	if err := set(settingDockerLayerOSCVEExclude, cfg.Hooks.DockerLayer.OSCVEExclude); err != nil {
+		return err
+	}
 	if err := set(settingTrivialMaxConcurrentScans, strconv.Itoa(cfg.Hooks.Trivial.MaxConcurrentScans)); err != nil {
 		return err
 	}
@@ -773,6 +785,11 @@ func saveMiscSettings(set, putRuntime settingSetter, cfg *Config) error {
 	}
 	if err := saveReleaseHold(set, nil, cfg.ReleasePolicy); err != nil {
 		return err
+	}
+	if v := cfg.IndexFilter.Vulnerable; v != nil {
+		if err := set(settingIndexFilterVulnerable, strconv.FormatBool(*v)); err != nil {
+			return err
+		}
 	}
 	if cfg.BlockingMode != nil {
 		if err := putRuntime(settingBlockingMode, boolString(*cfg.BlockingMode)); err != nil {
@@ -1157,6 +1174,14 @@ func SetReleaseMinAgeDays(store *pgstore.Store, days int) error {
 // (hours override, warn multiplier, exempt scopes, exemptions). MinAgeDays
 // keeps its own setter above. A nil MinAgeHours DELETES the hours row, so
 // the days value (or the default) applies again.
+// SetIndexFilterVulnerableForOrg persists index_filter.vulnerable for orgID.
+func SetIndexFilterVulnerableForOrg(store *pgstore.Store, orgID string, on bool) error {
+	if store == nil {
+		return errors.New("database store is required")
+	}
+	return setSettingForOrg(store, orgID, settingIndexFilterVulnerable, strconv.FormatBool(on))
+}
+
 func SetReleaseHoldForOrg(store *pgstore.Store, orgID string, rp ReleasePolicyConfig) error {
 	if store == nil {
 		return errors.New("database store is required")
@@ -1644,6 +1669,7 @@ func upsertRepository(tx *sql.Tx, orgID string, repo RepositoryConfig) error {
 type repoFormatOptions struct {
 	APT *APTRepoConfig `json:"apt,omitempty"`
 	Yum *YumRepoConfig `json:"yum,omitempty"`
+	APK *APKRepoConfig `json:"apk,omitempty"`
 	// MetadataTTLSeconds rides in this envelope rather than getting its
 	// own column: the repositories table needs no migration for it, and
 	// without a durable home the per-repository override would be
@@ -1662,21 +1688,26 @@ type repoFormatOptions struct {
 	Members []string `json:"members,omitempty"`
 	// PipJSONProxy: a pip proxy repository's own PEP 691 JSON setting;
 	// an explicit false is kept (it beats CHAINSAW_PIP_JSON_PROXY).
-	PipJSONProxy *bool `json:"pip_json_proxy,omitempty"`
+	PipJSONProxy        *bool  `json:"pip_json_proxy,omitempty"`
+	RevalidateArtifacts bool   `json:"revalidate_artifacts,omitempty"`
+	DockerBlobBinding   string `json:"docker_blob_binding,omitempty"`
 }
 
 func encodeRepoFormatOptions(repo RepositoryConfig) (string, error) {
-	if repo.APT == nil && repo.Yum == nil && repo.Cache.MetadataTTLSeconds == 0 && len(repo.ProtectedTags) == 0 && !repo.RawOverwrite && len(repo.Members) == 0 && repo.PipJSONProxy == nil {
+	if repo.APT == nil && repo.Yum == nil && repo.APK == nil && repo.Cache.MetadataTTLSeconds == 0 && len(repo.ProtectedTags) == 0 && !repo.RawOverwrite && len(repo.Members) == 0 && repo.PipJSONProxy == nil && !repo.RevalidateArtifacts && repo.DockerBlobBinding == "" {
 		return "", nil
 	}
 	encoded, err := json.Marshal(repoFormatOptions{
-		APT:                repo.APT,
-		Yum:                repo.Yum,
-		MetadataTTLSeconds: repo.Cache.MetadataTTLSeconds,
-		ProtectedTags:      repo.ProtectedTags,
-		RawOverwrite:       repo.RawOverwrite,
-		Members:            repo.Members,
-		PipJSONProxy:       repo.PipJSONProxy,
+		APT:                 repo.APT,
+		Yum:                 repo.Yum,
+		APK:                 repo.APK,
+		MetadataTTLSeconds:  repo.Cache.MetadataTTLSeconds,
+		ProtectedTags:       repo.ProtectedTags,
+		RawOverwrite:        repo.RawOverwrite,
+		Members:             repo.Members,
+		PipJSONProxy:        repo.PipJSONProxy,
+		RevalidateArtifacts: repo.RevalidateArtifacts,
+		DockerBlobBinding:   repo.DockerBlobBinding,
 	})
 	if err != nil {
 		return "", fmt.Errorf("encode repository %q format options: %w", repo.Name, err)
@@ -1698,11 +1729,14 @@ func decodeRepoFormatOptions(raw string, repo *RepositoryConfig) {
 	}
 	repo.APT = decoded.APT
 	repo.Yum = decoded.Yum
+	repo.APK = decoded.APK
 	repo.Cache.MetadataTTLSeconds = decoded.MetadataTTLSeconds
 	repo.ProtectedTags = decoded.ProtectedTags
 	repo.RawOverwrite = decoded.RawOverwrite
 	repo.Members = decoded.Members
 	repo.PipJSONProxy = decoded.PipJSONProxy
+	repo.RevalidateArtifacts = decoded.RevalidateArtifacts
+	repo.DockerBlobBinding = decoded.DockerBlobBinding
 }
 
 func setSettingForOrg(store *pgstore.Store, orgID, key, value string) error {

@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/chain305/chainsaw-core/intelligence/artifactmap"
 )
@@ -913,6 +914,14 @@ func TestGuardCacheIndexIsScannedOncePerProcess(t *testing.T) {
 	}
 	t.Setenv("npm_config_cache", root)
 	t.Setenv(guardArtifactDirEnv, "")
+
+	// This test proves the scan is memoized and complete, not that 5,760 files
+	// read inside 3s: under a loaded machine (load average ~25 during parallel
+	// suites) the wall-clock deadline truncated the walk and the test flaked.
+	// The file-count cap still applies; only the time bound is lifted here.
+	prevDeadline := guardCacheWalkDeadline
+	guardCacheWalkDeadline = 5 * time.Minute
+	t.Cleanup(func() { guardCacheWalkDeadline = prevDeadline })
 
 	resetGuardCacheIndexesForTest()
 	t.Cleanup(resetGuardCacheIndexesForTest)

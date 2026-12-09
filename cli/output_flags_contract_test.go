@@ -33,6 +33,7 @@ import (
 // hence the exact-set assertion below.
 var shadowedFormatCommands = []string{
 	"chainsaw audit export",
+	"chainsaw org export",
 	"chainsaw policy export",
 	"chainsaw policy lint",
 	"chainsaw repo create",

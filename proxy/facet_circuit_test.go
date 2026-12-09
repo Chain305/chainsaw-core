@@ -57,7 +57,7 @@ func TestFacetCircuitOutcomeIgnores429(t *testing.T) {
 	cb.RecordFailure()
 	time.Sleep(20 * time.Millisecond)
 	cb.Allow()
-	f.recordCircuitOutcome(http.StatusTooManyRequests)
+	f.recordCircuitOutcome(&http.Response{StatusCode: http.StatusTooManyRequests})
 	if s := cb.State(); s != CircuitHalfOpen {
 		t.Fatalf("expected 429 to leave the breaker half-open, got %s", s)
 	}

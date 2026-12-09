@@ -59,7 +59,7 @@ func TestMatchesVersionWildcardMatchesEveryVersionShape(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if !matchesVersion(tt.version, "*") {
+			if !matchesVersion("", tt.version, "*", false) {
 				t.Errorf("matchesVersion(%q, \"*\") = false, want true — "+
 					"a rule declaring version \"*\" must cover every version shape, "+
 					"or default-on block rules silently exempt this coordinate",
@@ -73,7 +73,7 @@ func TestMatchesVersionWildcardMatchesEveryVersionShape(t *testing.T) {
 // round-trip through YAML/JSON where trailing whitespace survives.
 func TestMatchesVersionWildcardIsTrimmed(t *testing.T) {
 	for _, constraint := range []string{"*", " *", "* ", "  *  ", "\t*\n"} {
-		if !matchesVersion("1.0.0rc1", constraint) {
+		if !matchesVersion("", "1.0.0rc1", constraint, false) {
 			t.Errorf("matchesVersion(%q, %q) = false, want true", "1.0.0rc1", constraint)
 		}
 	}
@@ -108,7 +108,7 @@ func TestMatchesVersionNonWildcardConstraintsStillDiscriminate(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := matchesVersion(tt.version, tt.constraint); got != tt.want {
+			if got := matchesVersion("", tt.version, tt.constraint, false); got != tt.want {
 				t.Errorf("matchesVersion(%q, %q) = %v, want %v",
 					tt.version, tt.constraint, got, tt.want)
 			}

@@ -878,11 +878,19 @@ func TestStandaloneContextOnlyAcceptsEveryRealConstraint(t *testing.T) {
 			if !setNonZero(v.Field(i)) {
 				t.Skipf("unsupported field kind %s", field.Type.Kind())
 			}
+			if field.Name == "CVEIDs" {
+				// "x" fails the id format check, which is not what this
+				// test is about.
+				c.CVEIDs = []string{"CVE-2021-44228"}
+			}
+			// A pending condition (no matcher yet) is refused on an
+			// enabled policy whatever it is paired with.
+			isPending := len(pendingConditionsSet(c)) > 0
 			v.FieldByName("UsesEval").Set(reflect.ValueOf(boolPtr(true)))
 
 			_, isContextOnly := contextOnlyConditionFields[field.Name]
 			_, isParam := nonConstrainingConditionFields[field.Name]
-			wantErr := isContextOnly || isParam
+			wantErr := isContextOnly || isParam || isPending
 
 			err := validatePolicy(Policy{
 				Mode:       ModeBlock,

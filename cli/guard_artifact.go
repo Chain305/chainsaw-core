@@ -1283,10 +1283,12 @@ func npmCacacheDir() string {
 // rather than an unproven one. A pathological or network-mounted cache still
 // truncates, and truncation is still acquireIncomplete — but it now costs the
 // process one scan instead of one per spec.
-const (
-	guardCacheWalkMaxFiles = 262144
-	guardCacheWalkDeadline = 3 * time.Second
-)
+const guardCacheWalkMaxFiles = 262144
+
+// guardCacheWalkDeadline is a var only so a test that proves memoization (not
+// speed) can lift the wall-clock bound on a loaded machine; production never
+// changes it.
+var guardCacheWalkDeadline = 3 * time.Second
 
 // cacheWalkBudget is the shared allowance for the cacache/registry index
 // builds. Time is tracked as CUMULATIVE SPEND rather than as a wall-clock

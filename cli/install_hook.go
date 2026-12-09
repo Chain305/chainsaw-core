@@ -1068,13 +1068,22 @@ func sanitizeClientIDPart(s string) string {
 // mintClientCredentials calls POST /api/clients and returns
 // "client_id:client_secret" suitable for WireOpts.Credentials. The caller's
 // stored auth token supplies the identity.
+//
+// The credential is a "developer" client: it belongs to the person whose
+// login minted it, and removing them from the org disables it. It was a
+// "service-token" before, which survives offboarding, so a leaver's laptop
+// kept org-wide pull access for up to 90 days. A server older than
+// v0.22.189 does not know "developer" and has no offboarding to bind to, so
+// on that refusal the old type is asked for.
 func mintClientCredentials(clientID string) (string, error) {
 	client := newClient()
 	body := map[string]any{
 		"client_id":   clientID,
-		"client_type": "service-token",
+		"client_type": "developer",
 		"expiry_date": time.Now().UTC().Add(90 * 24 * time.Hour).Format(time.RFC3339),
 		// Explicit: the server stops reading an omitted scope as "all".
+		// A developer client never reaches past its creator's own scope
+		// (D2), so "all" is the person's reach, not the org's.
 		"authorized_repositories": "all",
 	}
 	var resp struct {
@@ -1083,7 +1092,12 @@ func mintClientCredentials(clientID string) (string, error) {
 		} `json:"client"`
 		ClientSecret string `json:"client_secret"`
 	}
-	if err := client.Post("/api/clients", body, &resp); err != nil {
+	err := client.Post("/api/clients", body, &resp)
+	if err != nil && strings.Contains(err.Error(), `invalid client_type "developer"`) {
+		body["client_type"] = "service-token"
+		err = client.Post("/api/clients", body, &resp)
+	}
+	if err != nil {
 		return "", err
 	}
 	if resp.Client.ID == "" || resp.ClientSecret == "" {

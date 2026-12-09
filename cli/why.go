@@ -30,6 +30,10 @@ type blockedViolation struct {
 	CVEIDs     []string  `json:"cveIds,omitempty"`
 	CVSS       float64   `json:"cvss,omitempty"`
 	PolicyName string    `json:"policyName,omitempty"`
+	// SuggestedVersion is the newest version the org's policy allows, as
+	// the refusal named it (absent on servers before compliant version
+	// selection, and when no compliant version exists).
+	SuggestedVersion string `json:"suggestedVersion,omitempty"`
 }
 
 type blockedViolationsResponse struct {
@@ -151,6 +155,7 @@ func runWhy(cmd *cobra.Command, args []string) error {
 			"cvss": v.CVSS, "cves": v.CVEIDs, "severity": v.Severity,
 			"decided_at": v.RecordedAt.UTC().Format(time.RFC3339),
 			"request_id": reqID, "source": source,
+			"suggested_version": v.SuggestedVersion,
 		})
 	}
 	renderWhyTable(os.Stdout, ecosystem, v, reqID, source)
@@ -267,7 +272,11 @@ func renderWhyTable(w *os.File, ecosystem string, v *blockedViolation, reqID, so
 		fmt.Fprintln(w, "Source:     audit log (request-id match)")
 	}
 	fmt.Fprintln(w, "\nNext steps:")
-	fmt.Fprintf(w, "  • Pin to a patched version of %s/%s, or\n", eco, pkg)
+	if s := sanitizeForTerminal(v.SuggestedVersion); s != "" {
+		fmt.Fprintf(w, "  • Use %s@%s, the newest version your organization's policy allows (a version range resolves to it), or\n", pkg, s)
+	} else {
+		fmt.Fprintf(w, "  • Pin to a patched version of %s/%s, or\n", eco, pkg)
+	}
 	fmt.Fprintf(w, "  • Request an exception:  chainsaw exception create --repository <repo> --package %s --version %s\n",
 		pkg, ver)
 }

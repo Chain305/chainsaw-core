@@ -6,7 +6,9 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -35,10 +37,12 @@ type Config struct {
 	ClamAV        ClamAVConfig        `yaml:"clamav"`
 	DataSources   DataSourcesConfig   `yaml:"data_sources"`
 	ReleasePolicy ReleasePolicyConfig `yaml:"release_policy"`
-	Swift         SwiftConfig         `yaml:"swift"`
-	Policies      []policy.Policy     `yaml:"policies"`
-	Policy        PolicyRuntimeConfig `yaml:"policy"`
-	BlockingMode  *bool               `yaml:"blocking_mode"`
+	// IndexFilter: what package indexes hide beyond the release hold.
+	IndexFilter  IndexFilterConfig   `yaml:"index_filter"`
+	Swift        SwiftConfig         `yaml:"swift"`
+	Policies     []policy.Policy     `yaml:"policies"`
+	Policy       PolicyRuntimeConfig `yaml:"policy"`
+	BlockingMode *bool               `yaml:"blocking_mode"`
 	// Provenance configures optional kill-switches for provenance
 	// verification. Useful for network-isolated deployments where
 	// outbound calls to keys.openpgp.org, sum.golang.org,
@@ -421,7 +425,8 @@ type HooksConfig struct {
 // DockerLayerHookConfig is the YAML surface for container-image
 // layer-level scanning (PR 7).
 //
-// INERT — do not rely on these fields. Nothing reads them. The only
+// Mode, SizeCapBytes and TimeoutSeconds are INERT — do not rely on them.
+// Nothing reads them (OSCVEMode, below, is read). The only
 // production consumer, cmd/chainsaw-proxy/main.go::initHooks, builds a
 // hooks.DockerLayerScannerConfig with just {Inspector, Logger}, so the
 // scanner always falls through to its environment gates:
@@ -444,6 +449,87 @@ type DockerLayerHookConfig struct {
 	SizeCapBytes int64 `yaml:"size_cap_bytes"`
 	// TimeoutSeconds bounds the per-image layer-scan wallclock. Zero means 60s.
 	TimeoutSeconds int `yaml:"timeout_seconds"`
+	// OSCVEMode selects how an image's OS packages (apk, dpkg, rpm) are
+	// judged against their distribution's advisories. Unlike the three
+	// fields above this one IS read (cmd/chainsaw-proxy initHooks);
+	// CHAINSAW_DOCKER_OS_CVE_MODE overrides it. One of DockerOSCVEModes;
+	// empty means "shadow".
+	OSCVEMode string `yaml:"os_cve_mode,omitempty"`
+	// OSCVEExclude is a comma-separated list of installed package
+	// name globs whose OS CVE findings are recorded as excluded rather
+	// than judged: kernel packages, because a container never runs the
+	// kernel its image ships headers or modules for. Empty means
+	// DefaultDockerOSCVEExclude; "none" excludes nothing.
+	// CHAINSAW_DOCKER_OS_CVE_EXCLUDE_PACKAGES overrides it.
+	OSCVEExclude string `yaml:"os_cve_exclude_packages,omitempty"`
+}
+
+// DefaultDockerOSCVEExclude are the kernel packages a container
+// image can carry, by installed (binary) name:
+//
+//	linux-libc-dev            Debian, Ubuntu: userspace kernel headers (source linux)
+//	linux-headers, -*         Alpine (linux-headers); Debian/Ubuntu (linux-headers-<abi>)
+//	linux-image-*, modules-*  Debian/Ubuntu kernel images and Ubuntu module packages
+//	kernel-headers, -devel    RHEL family, Amazon, Oracle (rpm binary names)
+//
+// Their advisories are kernel CVEs (Debian and Ubuntu key linux-libc-dev
+// under source package "linux", so every kernel CVE matches it). The
+// kernel that runs a container is the host's, so these findings say
+// nothing about the image.
+var DefaultDockerOSCVEExclude = []string{
+	"linux-libc-dev",
+	"linux-headers",
+	"linux-headers-*",
+	"linux-image-*",
+	"linux-modules-*",
+	"kernel-headers",
+	"kernel-devel",
+}
+
+// ParseDockerOSCVEExclude normalises os_cve_exclude_packages:
+// "" is the default list, "none" is no exclusion, anything else is a
+// comma-separated list of path.Match globs (a malformed glob is an error).
+func ParseDockerOSCVEExclude(raw string) ([]string, error) {
+	v := strings.TrimSpace(raw)
+	switch strings.ToLower(v) {
+	case "":
+		return slices.Clone(DefaultDockerOSCVEExclude), nil
+	case "none":
+		return nil, nil
+	}
+	var out []string
+	for _, g := range strings.Split(v, ",") {
+		g = strings.ToLower(strings.TrimSpace(g))
+		if g == "" {
+			continue
+		}
+		if _, err := path.Match(g, ""); err != nil {
+			return nil, fmt.Errorf("docker OS CVE exclude pattern %q: %w", g, err)
+		}
+		out = append(out, g)
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("docker OS CVE exclude list %q names no package (use \"none\" to exclude nothing)", raw)
+	}
+	return out, nil
+}
+
+// DockerOSCVEModes are the accepted hooks.docker_layer.os_cve_mode values:
+// legacy (the pre-fix lookup, which answers clean against a real trivy.db),
+// shadow (the default: legacy verdicts, the corrected lookup measured
+// beside them) and enforce (the corrected findings are the verdict).
+var DockerOSCVEModes = []string{"legacy", "shadow", "enforce"}
+
+// ParseDockerOSCVEMode normalises a mode value; "" is "shadow".
+func ParseDockerOSCVEMode(raw string) (string, error) {
+	v := strings.ToLower(strings.TrimSpace(raw))
+	if v == "" {
+		return "shadow", nil
+	}
+	if !slices.Contains(DockerOSCVEModes, v) {
+		return "", fmt.Errorf("docker OS CVE mode %q: want one of %s", raw, strings.Join(DockerOSCVEModes, ", "))
+	}
+	return v, nil
 }
 
 // ReleasePolicyConfig controls how Chainsaw treats recently published packages.
@@ -471,6 +557,23 @@ type ReleasePolicyConfig struct {
 	// release: a young version an advisory names as its fix then waits out
 	// the hold like any other. nil (unset) and true leave it on.
 	CVEFixRelease *bool `yaml:"cve_fix_release"`
+}
+
+// IndexFilterConfig controls compliant version selection beyond the release
+// hold. Quarantined and version-pinned blocked versions always leave the
+// index (the download refuses them anyway).
+type IndexFilterConfig struct {
+	// Vulnerable, when true, also hides the versions a vulnerability-
+	// conditioned block rule (isVulnerable, cvssMin, inKev, ...) refuses at
+	// download, so a version range resolves to a compliant release. nil and
+	// false leave them listed (default off: every org has a seeded KEV block
+	// rule, so on by default would change indexes for every org at once).
+	Vulnerable *bool `yaml:"vulnerable"`
+}
+
+// IndexFilterVulnerable reports whether index_filter.vulnerable is on.
+func (c *Config) IndexFilterVulnerable() bool {
+	return c != nil && c.IndexFilter.Vulnerable != nil && *c.IndexFilter.Vulnerable
 }
 
 // SwiftConfig controls Swift Package Manager (SE-0292) specific knobs.
@@ -657,6 +760,10 @@ type RepositoryConfig struct {
 	// surfaced by `dnf repolist --verbose`. Optional; nil means
 	// "use rpmrepo.Default()".
 	Yum *YumRepoConfig `yaml:"yum,omitempty"`
+	// APK carries apk (Alpine) index settings. Ignored unless format=apk.
+	// Optional; nil means an unsigned hosted index and an unfiltered
+	// proxy index.
+	APK *APKRepoConfig `yaml:"apk,omitempty"`
 	// UploadsEnabled lets an admin turn publishing off for one repository.
 	// nil (the default) allows uploads on every repository type: Chainsaw
 	// can stand in for an artifact repository by design.
@@ -673,6 +780,16 @@ type RepositoryConfig struct {
 	// asks for. Unset (nil), CHAINSAW_PIP_JSON_PROXY decides (default off);
 	// a value here always beats it.
 	PipJSONProxy *bool `yaml:"pip_json_proxy,omitempty"`
+	// RevalidateArtifacts serves the repository's artifacts and metadata
+	// with Cache-Control no-cache and a strong ETag, so a client revalidates
+	// every reuse and a later block reaches bytes it already holds. Off (the
+	// default), artifacts are max-age=86400, immutable.
+	RevalidateArtifacts bool `yaml:"revalidate_artifacts,omitempty"`
+	// DockerBlobBinding (docker only) decides what happens to a blob GET
+	// whose digest no manifest this repository and image name served
+	// references: "log" (the default, served and logged) or "enforce"
+	// (refused).
+	DockerBlobBinding string `yaml:"docker_blob_binding,omitempty"`
 	// Members are the ordered repository names a type=group repository
 	// routes to (pip, maven and gradle only). A name a hosted member
 	// claims is served by that member alone; any other name by the proxy
@@ -699,6 +816,12 @@ type APTRepoConfig struct {
 	// PEM private key the operator mounts. Empty publishes an unsigned
 	// index, as before. It is a reference, never key material.
 	SigningKey string `yaml:"signing_key"`
+	// AdvisoryRelease names the distribution release whose security
+	// advisories judge this repository's packages, as "<distro>:<release>":
+	// debian:bookworm, debian:12, ubuntu:jammy, ubuntu:22.04. Empty means
+	// the packages are not assessed for CVEs (see ParseAdvisoryRelease).
+	// Applies to proxy and hosted repositories alike.
+	AdvisoryRelease string `yaml:"advisory_release,omitempty"`
 }
 
 // YumRepoConfig is the YAML schema for a hosted-yum/dnf repository's
@@ -714,6 +837,35 @@ type YumRepoConfig struct {
 	// running repo_gpgcheck=1. Same reference forms as
 	// APTRepoConfig.SigningKey; empty publishes unsigned repodata.
 	SigningKey string `yaml:"signing_key"`
+	// AdvisoryRelease is the distribution release whose advisories judge
+	// this repository's rpms: rhel:9, centos:7, rocky:9, almalinux:9,
+	// oracle:8. Empty means not assessed for CVEs.
+	AdvisoryRelease string `yaml:"advisory_release,omitempty"`
+}
+
+// APKRepoConfig is the YAML schema for an apk (Alpine) repository.
+type APKRepoConfig struct {
+	// SigningKey signs APKINDEX.tar.gz with RSA (apk's own scheme, not
+	// OpenPGP): a path to a PEM RSA private key the operator mounts, or a
+	// KMS URI (awskms://, gcpkms://, azurekms://, hashivault://) naming an
+	// RSA PKCS#1 v1.5 SHA-256 key. On a hosted repository it signs the
+	// generated index; on a proxy it turns on the filtered, re-signed
+	// upstream index (needs CHAINSAW_APK_KEYRING). A reference, never key
+	// material.
+	SigningKey string `yaml:"signing_key"`
+	// KeyName is the file name clients install the public key under in
+	// /etc/apk/keys; apk finds the key by this name. Empty means
+	// chainsaw-index.rsa.pub. Must end in .rsa.pub.
+	KeyName string `yaml:"key_name,omitempty"`
+	// PackageKeys are paths to PEM RSA public keys. When set, a hosted
+	// upload must carry an abuild signature by one of them.
+	PackageKeys []string `yaml:"package_keys,omitempty"`
+	// Description is the hosted index's DESCRIPTION line.
+	Description string `yaml:"description,omitempty"`
+	// AdvisoryRelease is the Alpine branch whose secdb judges this
+	// repository's packages: v3.20, 3.20, alpine:3.20 or edge. Empty means
+	// not assessed for CVEs.
+	AdvisoryRelease string `yaml:"advisory_release,omitempty"`
 }
 
 // RemoteConfig defines the upstream remote repository.
@@ -774,11 +926,14 @@ var builtinMetadataTTLSeconds = map[string]int{
 	"maven":    600,
 	"gradle":   600,
 	"apt":      600,
+	"apk":      600,
 	"yum":      600,
 	"dnf":      600,
 	// homebrew: formulae.brew.sh serves the API with cache-control
 	// max-age=600, and ghcr bottle manifests are tag-addressed.
 	"homebrew": 600,
+	// helm: index.yaml is the one mutable document (core/proxy freshness).
+	"helm": 600,
 	// 2026-11-16: these served their first cached index forever (new
 	// releases and yanks never appeared). core/proxy isMutableDocument now
 	// classifies their index documents; these TTLs switch it on.
@@ -1025,6 +1180,19 @@ func (c *Config) validate() error {
 		}
 		if _, err := url.Parse(remoteURL); err != nil {
 			return fmt.Errorf("repository %q has invalid remote.url: %w", repo.Name, err)
+		}
+	}
+	if _, err := ParseDockerOSCVEMode(c.Hooks.DockerLayer.OSCVEMode); err != nil {
+		return fmt.Errorf("hooks.docker_layer.os_cve_mode: %w", err)
+	}
+	if _, err := ParseDockerOSCVEExclude(c.Hooks.DockerLayer.OSCVEExclude); err != nil {
+		return fmt.Errorf("hooks.docker_layer.os_cve_exclude_packages: %w", err)
+	}
+	for _, repo := range c.Repositories {
+		if raw := repo.AdvisoryReleaseValue(); raw != "" {
+			if _, err := ParseAdvisoryRelease(repo.Format, raw); err != nil {
+				return fmt.Errorf("repository %q: %w", repo.Name, err)
+			}
 		}
 	}
 	return nil
@@ -1275,6 +1443,12 @@ func absolutize(baseDir, p string) string {
 }
 
 var builtinRemoteDefaults = map[string]RemoteDefaults{
+	// apk: the Alpine CDN root; clients append <branch>/<repo>/<arch>/.
+	// A default upstream only: no apk repository is seeded.
+	"apk": {
+		URL:            "https://dl-cdn.alpinelinux.org/alpine/",
+		TimeoutSeconds: 60,
+	},
 	"apt": {
 		URL:            "https://archive.ubuntu.com/ubuntu/",
 		TimeoutSeconds: 60,

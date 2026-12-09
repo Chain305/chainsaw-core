@@ -48,6 +48,8 @@ func TestSupportMatrixMatchesMarkdown(t *testing.T) {
 		"yum":         EcoYum,
 		"dnf":         EcoDNF,
 		"homebrew":    EcoHomebrew,
+		"apk":         EcoAPK,
+		"helm":        EcoHelm,
 	}
 
 	// Column header labels (normalised) → matrix ConditionType.
@@ -107,6 +109,10 @@ func TestSupportMatrixMatchesMarkdown(t *testing.T) {
 		"agent tool dangerous capability": ConditionAgentToolDangerousCapability,
 		"mcp server declared":             ConditionMCPServerDeclared,
 		"prompt template injection":       ConditionPromptTemplateInjection,
+		// Declared ahead of their matchers (pendingConditionFields).
+		"cve ids":       ConditionCVEIDs,
+		"fix available": ConditionFixAvailable,
+		"end of life":   ConditionEndOfLife,
 	}
 
 	if len(rows[0].cells) != len(columnToCondition) {
@@ -420,7 +426,7 @@ func TestEcosystemsDocMatchesSupportMatrix(t *testing.T) {
 		"composer": EcoComposer, "rubygems": EcoRubyGems, "nuget": EcoNuGet,
 		"go": EcoGo, "hugging face": EcoHuggingFace, "cocoapods": EcoCocoaPods,
 		"swift": EcoSwift, "pub (dart)": EcoPub, "docker / oci": EcoDocker,
-		"apt": EcoAPT, "yum": EcoYum, "dnf": EcoDNF, "homebrew": EcoHomebrew,
+		"apt": EcoAPT, "yum": EcoYum, "dnf": EcoDNF, "homebrew": EcoHomebrew, "apk": EcoAPK, "helm": EcoHelm,
 	}
 
 	seen := make(map[Ecosystem]struct{})

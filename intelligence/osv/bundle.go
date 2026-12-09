@@ -802,6 +802,9 @@ func earliestFixAbove(ecosystem string, fixedVersions []string, introduced strin
 //	                normalised away — both shapes show up in registry
 //	                version strings.
 func compareVersions(ecosystem, a, b string) (int, error) {
+	if cmp := registeredComparer(ecosystem); cmp != nil {
+		return cmp(strings.TrimSpace(a), strings.TrimSpace(b))
+	}
 	a = normalizeVersionPrefix(a)
 	b = normalizeVersionPrefix(b)
 	switch CanonicalEcosystem(ecosystem) {

@@ -103,6 +103,11 @@ const (
 	// that let malware-feed blocks ignore active exceptions. See the
 	// matchesPolicy short-circuit in core/policy/evaluator.go.
 	KindException Kind = "exception"
+
+	// DefaultExceptionAgeDays is the exception lifetime when an org sets
+	// no exception.age, and the store's backstop expiry for an exception
+	// written without one.
+	DefaultExceptionAgeDays = 30
 )
 
 // RoutingRule captures the Wave-1 Agent B routing-rule body. Either
@@ -493,6 +498,54 @@ type Conditions struct {
 	// (HF dataset tagged "prompt", *.prompt file, ...) contains
 	// jailbreak / hidden-unicode tampering markers.
 	PromptTemplateInjection *bool `json:"promptTemplateInjection,omitempty" yaml:"promptTemplateInjection,omitempty"`
+
+	// Vulnerability-id, fix-availability and end-of-life conditions.
+	// DECLARED, NOT YET EVALUATED: pendingConditionFields names each one
+	// that has no matcher yet. Until a field leaves that list, validatePolicy
+	// refuses it on any policy that is not disabled (the scope.targetGroup
+	// precedent), every SupportMatrix cell for its column is SupportNone,
+	// and matchesConditions never matches a rule that sets it — so a stored
+	// rule using one is inert, never treated as satisfied by its other
+	// fields.
+
+	// CVEIDs matches when the package carries ANY of these CVE / GHSA ids
+	// (EvaluationContext.CVEs), compared case-insensitively. Empty = any.
+	// The context holds one id per advisory — its CVE alias when it has
+	// one, else its own id — so a GHSA id matches only an advisory that
+	// has no CVE alias; name the CVE where one exists.
+	CVEIDs []string `json:"cveIds,omitempty" yaml:"cveIds,omitempty"`
+	// FixAvailable: nil=any, true=a fixed version exists for the package's
+	// vulnerabilities, false=none does (EvaluationContext.CVEFixAvailable).
+	FixAvailable *bool `json:"fixAvailable,omitempty" yaml:"fixAvailable,omitempty"`
+	// EndOfLife and EOLWithinDays are EVALUATED (core/eol, matchesConditions):
+	// no lifecycle data for the coordinate matches neither polarity and
+	// records SkipReasonEOLUnknown.
+	// EndOfLife: nil=any, true=the package's release cycle is past its
+	// end-of-life date, false=it is not (EvaluationContext.EOL).
+	EndOfLife *bool `json:"endOfLife,omitempty" yaml:"endOfLife,omitempty"`
+	// EOLWithinDays matches when the release cycle reaches end-of-life
+	// within N days (already-EOL included). nil=off.
+	EOLWithinDays *int `json:"eolWithinDays,omitempty" yaml:"eolWithinDays,omitempty"`
+}
+
+// pendingConditionFields lists the Conditions fields that are declared but
+// have no matcher. Each is refused at save on a non-disabled policy and
+// never matches at evaluation. Implementing one means: a matcher arm in
+// matchesConditions, its SupportMatrix cells, and deleting its line here.
+var pendingConditionFields = []struct {
+	key string
+	set func(Conditions) bool
+}{}
+
+// pendingConditionsSet returns the JSON keys of the pending conditions c sets.
+func pendingConditionsSet(c Conditions) []string {
+	var out []string
+	for _, p := range pendingConditionFields {
+		if p.set(c) {
+			out = append(out, p.key)
+		}
+	}
+	return out
 }
 
 // Scope captures the policy scope restrictions.
@@ -728,11 +781,19 @@ func (s *Store) Create(policy Policy) (Policy, error) {
 	if err != nil {
 		return Policy{}, err
 	}
+	policy = s.withCanonicalTargetName(policy)
 	if err := validatePolicy(policy); err != nil {
 		return Policy{}, err
 	}
 	if IsLegacyExceptionShape(policy) {
 		return Policy{}, ErrLegacyExceptionShape
+	}
+	// Backstop for a caller that minted an exception without a deadline:
+	// every server path stamps now + the org age first; this keeps the
+	// row legal (chk_policies_exception_expires) rather than failing it.
+	if policy.Kind == KindException && (policy.ExpiresAt == nil || policy.ExpiresAt.IsZero()) {
+		t := time.Now().UTC().Add(DefaultExceptionAgeDays * 24 * time.Hour)
+		policy.ExpiresAt = &t
 	}
 	// A1 — numeric bounds and the name cap are checked here, not in
 	// validatePolicy, because Update must only reject violations an
@@ -838,6 +899,7 @@ func (s *Store) update(id string, policy Policy, after func(tx *sql.Tx, updated 
 	if err != nil {
 		return Policy{}, err
 	}
+	policy = s.withCanonicalTargetName(policy)
 	if err := validatePolicy(policy); err != nil {
 		return Policy{}, err
 	}
@@ -874,6 +936,22 @@ func (s *Store) update(id string, policy Policy, after func(tx *sql.Tx, updated 
 		}
 		slog.Warn("policy update retains pre-existing out-of-range value",
 			"org_id", orgID, "policy_id", id, "violations", describeRangeViolations(violations))
+	}
+
+	// An update never drops an exception's deadline: keep the stored one
+	// (or, for a row that somehow has none, stamp one: the default for a
+	// row that is or may become a grant, now for a denied or disabled one,
+	// as SetStatus does, so re-enabling it later revives nothing).
+	if policy.Kind == KindException && (policy.ExpiresAt == nil || policy.ExpiresAt.IsZero()) {
+		if prev, err := s.Get(id); err == nil && prev.ExpiresAt != nil && !prev.ExpiresAt.IsZero() {
+			policy.ExpiresAt = prev.ExpiresAt
+		} else {
+			t := time.Now().UTC()
+			if policy.Status == StatusEnabled || policy.Status == StatusPendingApproval {
+				t = t.Add(DefaultExceptionAgeDays * 24 * time.Hour)
+			}
+			policy.ExpiresAt = &t
+		}
 	}
 
 	now := time.Now().UTC()
@@ -972,9 +1050,11 @@ func (s *Store) UpdateTx(id string, policy Policy, after func(tx *sql.Tx, update
 	return s.update(id, policy, after)
 }
 
-// Renew resets the created_at timestamp of a policy to now, effectively
-// restarting its exception expiry clock. Returns the updated policy.
-func (s *Store) Renew(id string) (Policy, error) {
+// Renew resets the created_at timestamp of a policy to now and sets its
+// stored expiry to expiresAt (the caller's now + org exception age), so
+// the renewed deadline is fixed when it is granted. Returns the updated
+// policy.
+func (s *Store) Renew(id string, expiresAt time.Time) (Policy, error) {
 	if s == nil || s.sql == nil {
 		return Policy{}, errors.New("policy store unavailable")
 	}
@@ -984,13 +1064,15 @@ func (s *Store) Renew(id string) (Policy, error) {
 	}
 	orgID := tenancy.NormalizeOrgID(s.orgID)
 	now := time.Now().UTC()
-	// Renew resets BOTH the creation clock (legacy ageDays-from-created
-	// fallback) AND any per-row expires_at override — after renew the
-	// row reverts to the org default ExceptionAge unless a subsequent
-	// update sets a new explicit expiry. Without clearing expires_at
-	// here, a renew would silently leave the original expiry intact.
-	res, err := s.sql.DB().Exec(`UPDATE policies SET created_at=?, updated_at=?, expires_at=NULL WHERE org_id=? AND id=?`,
-		now, now, orgID, id)
+	// Renew used to clear expires_at, putting the row back on the org's
+	// CURRENT exception age, so the deadline moved every time the age
+	// changed. An exception now always stores its deadline (the
+	// chk_policies_exception_expires constraint refuses NULL).
+	if expiresAt.IsZero() {
+		return Policy{}, errors.New("policy: renew needs an expiry")
+	}
+	res, err := s.sql.DB().Exec(`UPDATE policies SET created_at=?, updated_at=?, expires_at=? WHERE org_id=? AND id=?`,
+		now, now, expiresAt.UTC(), orgID, id)
 	if err != nil {
 		return Policy{}, err
 	}
@@ -1001,7 +1083,8 @@ func (s *Store) Renew(id string) (Policy, error) {
 }
 
 // RestoreRenewedAt rewinds a policy's created_at (and updated_at)
-// timestamps to the supplied instant. Used by the undo service to
+// timestamps to the supplied instant, and its expires_at to the prior
+// expiry when one is given (nil leaves it as is). Used by the undo service to
 // reverse an exception.renew action: the forward mutation set
 // created_at=now (resetting the expiry clock); the inverse must
 // restore the OLD created_at the before_state snapshot captured.
@@ -1015,7 +1098,7 @@ func (s *Store) Renew(id string) (Policy, error) {
 // Permission gating happens at the caller (undo.Service re-checks
 // PermExceptionsManage at undo-apply time); this verb itself is a
 // pure store-level operation.
-func (s *Store) RestoreRenewedAt(id string, createdAt time.Time) (Policy, error) {
+func (s *Store) RestoreRenewedAt(id string, createdAt time.Time, expiresAt *time.Time) (Policy, error) {
 	if s == nil || s.sql == nil {
 		return Policy{}, errors.New("policy store unavailable")
 	}
@@ -1025,8 +1108,8 @@ func (s *Store) RestoreRenewedAt(id string, createdAt time.Time) (Policy, error)
 	}
 	orgID := tenancy.NormalizeOrgID(s.orgID)
 	createdAt = createdAt.UTC()
-	res, err := s.sql.DB().Exec(`UPDATE policies SET created_at=?, updated_at=? WHERE org_id=? AND id=?`,
-		createdAt, createdAt, orgID, id)
+	res, err := s.sql.DB().Exec(`UPDATE policies SET created_at=?, updated_at=?, expires_at=COALESCE(?, expires_at) WHERE org_id=? AND id=?`,
+		createdAt, createdAt, nullableTime(expiresAt), orgID, id)
 	if err != nil {
 		return Policy{}, err
 	}
@@ -1056,7 +1139,12 @@ func (s *Store) Delete(id string) error {
 	return nil
 }
 
-// SetStatus updates the status of a policy.
+// SetStatus updates the status of a policy. An exception moved to any
+// status but enabled or pending_approval (a deny, a disable) with no stored
+// expiry is stamped now, already expired: chk_policies_exception_expires
+// exempts only pending rows, and a pending row from before the constraint
+// has none. Enabling one with no expiry is refused by the constraint: the
+// approve paths choose its window (approveException, execExceptionApprove).
 func (s *Store) SetStatus(id string, status Status) error {
 	if s == nil || s.sql == nil {
 		return errors.New("policy store unavailable")
@@ -1066,8 +1154,15 @@ func (s *Store) SetStatus(id string, status Status) error {
 		return ErrPolicyNotFound
 	}
 	orgID := tenancy.NormalizeOrgID(s.orgID)
-	res, err := s.sql.DB().Exec(`UPDATE policies SET status=?, updated_at=? WHERE org_id=? AND id=?`,
-		string(status), time.Now().UTC(), orgID, id)
+	now := time.Now().UTC()
+	var stamp any // NULL: leave expires_at as it is
+	if status != StatusEnabled && status != StatusPendingApproval {
+		stamp = now
+	}
+	res, err := s.sql.DB().Exec(`UPDATE policies SET status=?, updated_at=?,
+		expires_at = CASE WHEN kind = 'exception' THEN COALESCE(expires_at, ?) ELSE expires_at END
+		WHERE org_id=? AND id=?`,
+		string(status), now, stamp, orgID, id)
 	if err != nil {
 		return err
 	}
@@ -1250,6 +1345,15 @@ func validatePolicy(policy Policy) error {
 	if policy.Status != StatusDisabled && hasMeaningfulValues(policy.Scope.TargetGroup) {
 		return errors.New("scope.targetGroup is not enforced yet: client groups are not resolved at request time, so this rule would never match; use scope.targetClient, or save it disabled")
 	}
+	// Same precedent for conditions declared before their matcher exists
+	// (pendingConditionFields): refused unless disabled, so no live rule
+	// can carry one.
+	if pending := pendingConditionsSet(policy.Conditions); policy.Status != StatusDisabled && len(pending) > 0 {
+		return fmt.Errorf("conditions.%s is not evaluated yet, so this rule would never match; remove it, or save the policy disabled", strings.Join(pending, ", conditions."))
+	}
+	if d := policy.Conditions.EOLWithinDays; d != nil && (*d < 0 || *d > 3650) {
+		return errors.New("conditions.eolWithinDays must be between 0 and 3650 days")
+	}
 	if !hasPolicyConstraint(policy) {
 		return errors.New("policy must include at least one condition or scoped target")
 	}
@@ -1257,6 +1361,9 @@ func validatePolicy(policy Policy) error {
 		return err
 	}
 	if err := validateNonRegistryOriginNotIn(policy.Conditions.NonRegistryOriginNotIn); err != nil {
+		return err
+	}
+	if err := validateCVEIDs(policy.Conditions.CVEIDs); err != nil {
 		return err
 	}
 	switch policy.Decision {
@@ -1482,6 +1589,7 @@ func PolicyParameterHash(policy Policy) (string, error) {
 	normalized.Conditions.ReservedNamespaces = normalizeHashStrings(normalized.Conditions.ReservedNamespaces)
 	normalized.Conditions.VersionAnomalyKinds = normalizeHashStrings(normalized.Conditions.VersionAnomalyKinds)
 	normalized.Conditions.HiddenUnicodeKinds = normalizeHashStrings(normalized.Conditions.HiddenUnicodeKinds)
+	normalized.Conditions.CVEIDs = normalizeHashStrings(normalized.Conditions.CVEIDs)
 	normalized.Scope.TargetClient = normalizeHashStrings(normalized.Scope.TargetClient)
 	normalized.Scope.TargetGroup = normalizeHashStrings(normalized.Scope.TargetGroup)
 	normalized.Scope.TargetRepos = normalizeHashStrings(normalized.Scope.TargetRepos)
@@ -2242,6 +2350,13 @@ func hasPolicyCondition(conditions Conditions) bool {
 	if conditions.DangerousPickle != nil || conditions.UnsafeSerializationFormat != nil ||
 		conditions.ModelCardInjection != nil || conditions.AgentToolDangerousCapability != nil ||
 		conditions.MCPServerDeclared != nil || conditions.PromptTemplateInjection != nil {
+		return true
+	}
+	if len(conditions.CVEIDs) > 0 || conditions.FixAvailable != nil ||
+		conditions.EndOfLife != nil || conditions.EOLWithinDays != nil {
+		return true
+	}
+	if len(pendingConditionsSet(conditions)) > 0 {
 		return true
 	}
 	return false

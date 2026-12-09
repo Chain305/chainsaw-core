@@ -411,7 +411,7 @@ func TestMatchesPackageNameLeavesRepoLegAlone(t *testing.T) {
 // must survive the ecosystem gate on every format.
 func TestMatchesPackageNameWildcardStillMatches(t *testing.T) {
 	for _, format := range []string{"pip", "npm", ""} {
-		if !matchesPackageName(format, "anything_at_all", "*") {
+		if !matchesPackageName(format, "anything_at_all", "*", false, false) || !matchesPackageName(format, "anything_at_all", "*", true, false) {
 			t.Errorf("format=%q: wildcard stopped matching", format)
 		}
 	}

@@ -146,6 +146,10 @@ type NewClientCredential struct {
 	Expiry                 *time.Time
 	AllRepositories        bool
 	AuthorizedRepositories []string
+	// AuditTx, when set, runs inside the insert's transaction after the
+	// row is written; an error rolls the credential back. The caller writes
+	// its audit row here so a failed audit write refuses the credential.
+	AuditTx func(tx *sql.Tx, clientID string) error
 }
 
 // errNoRepositories refuses a scope that reaches nothing: name at least one
@@ -196,7 +200,10 @@ func CreateClientCredential(store *pgstore.Store, in NewClientCredential) (Clien
 		}
 		_, err := tx.Exec(`INSERT INTO client_credentials(org_id, client_id, secret_hash, enabled, name, created_by_user_id, client_type, expiry_date, authorized_repositories, all_repositories, minted_by_key_id)
 			VALUES(?,?,?,?,?,?,?,?,?,?,?)`, orgID, clientID, string(hash), 1, strings.TrimSpace(name), strings.TrimSpace(createdBy), clientType, nullableTime(expiry), reposJSON, all, nullableString(in.MintedByKeyID))
-		return err
+		if err != nil || in.AuditTx == nil {
+			return err
+		}
+		return in.AuditTx(tx, clientID)
 	})
 	if err != nil {
 		return ClientCredential{}, "", err
@@ -448,8 +455,47 @@ func DisableMemberDeveloperClients(tx *sql.Tx, orgID, userID string) (disabled, 
 	return disabled, kept, nil
 }
 
+// DisableUserDeveloperClients runs in the transaction that disables userID's
+// account (users.enabled=0, by SCIM or an admin): it disables the developer
+// clients the user created in EVERY org, keyed by org for the audit rows. A
+// deactivated leaver's laptop credential must die with the account, not
+// keep pulling until it expires; CI and service clients stay, as on member
+// removal. Re-enabling the account does not re-enable them: the device may
+// have changed hands while the account was off, so it signs in again
+// (chainsaw login) and gets a new client. An empty userID disables nothing
+// (legacy clients record no creator).
+func DisableUserDeveloperClients(tx *sql.Tx, userID string) (map[string][]string, error) {
+	if strings.TrimSpace(userID) == "" {
+		return nil, nil
+	}
+	now := time.Now().UTC()
+	rows, err := tx.Query(`UPDATE client_credentials SET enabled=0, disabled_at=?, updated_at=?
+		WHERE created_by_user_id=? AND client_type='developer' AND enabled<>0
+		RETURNING org_id, client_id`, now, now, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string][]string{}
+	for rows.Next() {
+		var org, id string
+		if err := rows.Scan(&org, &id); err != nil {
+			return nil, err
+		}
+		out[org] = append(out[org], id)
+	}
+	return out, rows.Err()
+}
+
 // DeleteClientCredential removes a credential permanently.
 func DeleteClientCredential(store *pgstore.Store, orgID, id string) error {
+	return DeleteClientCredentialAudited(store, orgID, id, nil)
+}
+
+// DeleteClientCredentialAudited is DeleteClientCredential with auditTx run
+// in the delete's transaction (nil: none); an error from it keeps the
+// credential, so a failed audit write refuses the delete.
+func DeleteClientCredentialAudited(store *pgstore.Store, orgID, id string, auditTx func(tx *sql.Tx) error) error {
 	if store == nil {
 		return errors.New("database store is required")
 	}
@@ -461,18 +507,23 @@ func DeleteClientCredential(store *pgstore.Store, orgID, id string) error {
 	if clientID == "" {
 		return fmt.Errorf("%w: client_id is required", ErrInvalidClientCredential)
 	}
-	res, err := store.DB().Exec(`DELETE FROM client_credentials WHERE org_id=? AND client_id=?`, orgID, clientID)
-	if err != nil {
-		return err
-	}
-	rows, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if rows == 0 {
-		return fmt.Errorf("%w: %s", ErrClientCredentialNotFound, clientID)
-	}
-	return nil
+	return store.WithTx(context.Background(), func(tx *sql.Tx) error {
+		res, err := tx.Exec(`DELETE FROM client_credentials WHERE org_id=? AND client_id=?`, orgID, clientID)
+		if err != nil {
+			return err
+		}
+		rows, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if rows == 0 {
+			return fmt.Errorf("%w: %s", ErrClientCredentialNotFound, clientID)
+		}
+		if auditTx == nil {
+			return nil
+		}
+		return auditTx(tx)
+	})
 }
 
 func fetchClientCredential(db *sql.DB, orgID, id string) (ClientCredential, error) {

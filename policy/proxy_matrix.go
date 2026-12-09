@@ -168,6 +168,16 @@ const (
 	ConditionAgentToolDangerousCapability ConditionType = "AgentToolDangerousCapability"
 	ConditionMCPServerDeclared            ConditionType = "MCPServerDeclared"
 	ConditionPromptTemplateInjection      ConditionType = "PromptTemplateInjection"
+
+	// Vulnerability-id and fix-availability conditions ride the CVE lane,
+	// so their cells mirror ConditionCVE on every row.
+	ConditionCVEIDs       ConditionType = "CVEIDs"       // conditions.cveIds
+	ConditionFixAvailable ConditionType = "FixAvailable" // conditions.fixAvailable
+	// Declared before its matcher (store.go pendingConditionFields).
+	// SupportNone on every row until a lane populates it: a rule using
+	// it is skipped with a policy.rule.skipped audit event, and
+	// validatePolicy refuses it on a non-disabled policy.
+	ConditionEndOfLife ConditionType = "EndOfLife" // conditions.endOfLife + eolWithinDays
 )
 
 // contextOnlyConditions enumerates Wave-3 codesmell signals whose base
@@ -305,6 +315,9 @@ func AllConditions() []ConditionType {
 		// Pinned by TestAllConditionsPublishesExactlyTheMatrixColumns and
 		// TestMaintainerAccountAgeColumnIsFullyWired.
 		ConditionMaintainerAccountAge,
+		ConditionCVEIDs,
+		ConditionFixAvailable,
+		ConditionEndOfLife,
 	}
 }
 
@@ -332,6 +345,8 @@ const (
 	EcoYum         Ecosystem = "yum"
 	EcoDNF         Ecosystem = "dnf"
 	EcoHomebrew    Ecosystem = "homebrew"
+	EcoAPK         Ecosystem = "apk"
+	EcoHelm        Ecosystem = "helm"
 )
 
 // NOTE: gradle is intentionally NOT a distinct ecosystem here. Gradle
@@ -364,6 +379,8 @@ func AllEcosystems() []Ecosystem {
 		EcoYum,
 		EcoDNF,
 		EcoHomebrew,
+		EcoAPK,
+		EcoHelm,
 	}
 }
 
@@ -433,6 +450,9 @@ var SupportMatrix = map[Ecosystem]map[ConditionType]SupportLevel{
 		ConditionAgentToolDangerousCapability: SupportFull, // package.json mcpServers/bin/keywords
 		ConditionMCPServerDeclared:            SupportFull,
 		ConditionPromptTemplateInjection:      SupportFull,
+		ConditionCVEIDs:                       SupportFull,    // the CVE lane's ids (EvaluationContext.CVEs)
+		ConditionFixAvailable:                 SupportFull,    // the CVE lane; unknown fails closed
+		ConditionEndOfLife:                    SupportPartial, // endoflife.date-mapped products only (core/eol); else EOL unknown
 	},
 	EcoPyPI: {
 		ConditionScorecard:                  SupportNone,
@@ -515,6 +535,9 @@ var SupportMatrix = map[Ecosystem]map[ConditionType]SupportLevel{
 		ConditionAgentToolDangerousCapability: SupportFull, // pyproject.toml [project.entry-points."mcp.server"]
 		ConditionMCPServerDeclared:            SupportFull,
 		ConditionPromptTemplateInjection:      SupportFull,
+		ConditionCVEIDs:                       SupportFull,    // the CVE lane's ids (EvaluationContext.CVEs)
+		ConditionFixAvailable:                 SupportFull,    // the CVE lane; unknown fails closed
+		ConditionEndOfLife:                    SupportPartial, // endoflife.date-mapped products only (core/eol); else EOL unknown
 	},
 	EcoMaven: {
 		ConditionScorecard:                  SupportNone,
@@ -619,6 +642,9 @@ var SupportMatrix = map[Ecosystem]map[ConditionType]SupportLevel{
 		ConditionAgentToolDangerousCapability: SupportNone,
 		ConditionMCPServerDeclared:            SupportNone,
 		ConditionPromptTemplateInjection:      SupportNone,
+		ConditionCVEIDs:                       SupportFull,    // the CVE lane's ids (EvaluationContext.CVEs)
+		ConditionFixAvailable:                 SupportFull,    // the CVE lane; unknown fails closed
+		ConditionEndOfLife:                    SupportPartial, // endoflife.date-mapped products only (core/eol); else EOL unknown
 	},
 	// EcoPub (Dart/Flutter, pub.dev). A first-class proxied ecosystem
 	// (own resolver/facet/transformer; internal/repository.FormatPub).
@@ -700,6 +726,9 @@ var SupportMatrix = map[Ecosystem]map[ConditionType]SupportLevel{
 		ConditionAgentToolDangerousCapability: SupportNone,
 		ConditionMCPServerDeclared:            SupportNone,
 		ConditionPromptTemplateInjection:      SupportNone,
+		ConditionCVEIDs:                       SupportFull, // the CVE lane's ids (EvaluationContext.CVEs)
+		ConditionFixAvailable:                 SupportFull, // the CVE lane; unknown fails closed
+		ConditionEndOfLife:                    SupportNone, // endoflife.date names no package identifiers for this ecosystem
 	},
 	// EcoHomebrew (formulae + bottles; internal/formats/homebrew). The proxy
 	// enforces only the ghcr.io bottle hop — HOMEBREW_ARTIFACT_DOMAIN rewrites
@@ -773,6 +802,144 @@ var SupportMatrix = map[Ecosystem]map[ConditionType]SupportLevel{
 		ConditionAgentToolDangerousCapability: SupportNone,
 		ConditionMCPServerDeclared:            SupportNone,
 		ConditionPromptTemplateInjection:      SupportNone,
+		ConditionCVEIDs:                       SupportFull,    // the CVE lane's ids (EvaluationContext.CVEs)
+		ConditionFixAvailable:                 SupportFull,    // the CVE lane; unknown fails closed
+		ConditionEndOfLife:                    SupportPartial, // endoflife.date-mapped products only (core/eol); else EOL unknown
+	},
+	// EcoAPK (Alpine apk; internal/formats/apk). Coordinates are name +
+	// pkgver-rN from the .apk path (proxy) or .PKGINFO (hosted upload). A
+	// proxy repository with an apk signing_key drops quarantined and known-
+	// malicious versions from APKINDEX and re-signs it (RSA, apk's own
+	// scheme); every .apk download is judged by the normal pipeline either
+	// way. CVE/CVSS/EPSS come from the Alpine secdb for the repository's
+	// format_options advisory_release (distro advisory lane, Partial: no
+	// release configured = not assessed). Alpine publishes no malware corpus, so the
+	// malware cell is Partial (org overrides + live index only, like apt).
+	// No intelligence metadata provider reads .PKGINFO or APKINDEX yet, so
+	// license, provenance and release dates are None/Partial (N1). main and
+	// community are curated, so typosquat is the low-risk None.
+	EcoAPK: {
+		ConditionScorecard:                    SupportNone,
+		ConditionMalwareIndex:                 SupportPartial, // no public feed; org overrides + live index only (like apt)
+		ConditionEPSS:                         SupportPartial, // secdb, only with advisory_release
+		ConditionCVE:                          SupportPartial, // secdb, only with advisory_release
+		ConditionPackageAge:                   SupportPartial, // N1: no creation-date source — see the PackageAge note in proxy_matrix.go
+		ConditionCooldown:                     SupportPartial, // the .apk Last-Modified backfill only, as apt; a mirror can make it look younger
+		ConditionLicense:                      SupportNone,    // .PKGINFO license is not read into a report yet
+		ConditionHasProvenance:                SupportNone,
+		ConditionTyposquat:                    SupportNone,    // curated namespace (low-risk, like apt)
+		ConditionCVSS:                         SupportPartial, // secdb, only with advisory_release
+		ConditionReservedNamespaces:           SupportFull,
+		ConditionHasInstallScript:             SupportNone,
+		ConditionInstallScriptFetchesRemote:   SupportNone,
+		ConditionImportTimeExecution:          SupportNone,
+		ConditionMaliciousIOC:                 SupportNone,
+		ConditionBuildRsExecutes:              SupportNone,
+		ConditionPublisherChanged:             SupportNone,
+		ConditionVersionAnomaly:               SupportNone, // non-semver versions
+		ConditionHasHiddenUnicode:             SupportNone,
+		ConditionPublishVelocityAnomaly:       SupportNone,
+		ConditionLicenseCopyleft:              SupportNone,
+		ConditionLicenseNonPermissive:         SupportNone,
+		ConditionLicenseExceptionPresent:      SupportNone,
+		ConditionLicenseAmbiguousClassifier:   SupportNone,
+		ConditionLicenseUnidentified:          SupportNone,
+		ConditionDeprecatedByMaintainer:       SupportNone,
+		ConditionShrinkwrapPresent:            SupportNone,
+		ConditionManifestConfusion:            SupportNone,
+		ConditionGitDependency:                SupportNone,
+		ConditionHTTPTarballDependency:        SupportNone,
+		ConditionWildcardDependencyRange:      SupportNone,
+		ConditionBadDependencySemver:          SupportNone,
+		ConditionNonRegistrySource:            SupportNone,
+		ConditionUsesEval:                     SupportNone,
+		ConditionNetworkAccess:                SupportNone,
+		ConditionShellAccess:                  SupportNone,
+		ConditionFilesystemAccess:             SupportNone,
+		ConditionEnvVarAccess:                 SupportNone,
+		ConditionNativeBinaryPresent:          SupportNone,
+		ConditionHighEntropyStrings:           SupportNone,
+		ConditionURLStrings:                   SupportNone,
+		ConditionMinifiedCode:                 SupportNone,
+		ConditionTrivialPackage:               SupportNone,
+		ConditionTooManyFiles:                 SupportNone,
+		ConditionNonExistentAuthor:            SupportNone,
+		ConditionFirstTimeCollaborator:        SupportNone,
+		ConditionSuspiciousRepoStars:          SupportNone,
+		ConditionMaintainerAccountAge:         SupportNone,
+		ConditionDangerousPickle:              SupportNone,
+		ConditionUnsafeSerializationFormat:    SupportNone,
+		ConditionModelCardInjection:           SupportNone,
+		ConditionAgentToolDangerousCapability: SupportNone,
+		ConditionMCPServerDeclared:            SupportNone,
+		ConditionPromptTemplateInjection:      SupportNone,
+		ConditionCVEIDs:                       SupportPartial, // secdb ids, only with advisory_release
+		ConditionFixAvailable:                 SupportPartial, // secdb fixed versions, only with advisory_release
+		ConditionEndOfLife:                    SupportPartial, // endoflife.date-mapped products only (core/eol); else EOL unknown
+	},
+	// helm: classic HTTP chart repositories (index.yaml + .tgz). No Helm
+	// advisory or malware feed exists (OSV has no Helm ecosystem), so the
+	// vulnerability lanes are None, never clean. Templates are never
+	// rendered and Tier 1 runs no chart analyser (hooks, hidden unicode,
+	// IOC): those lanes are None too.
+	EcoHelm: {
+		ConditionScorecard:                    SupportNone,
+		ConditionMalwareIndex:                 SupportPartial, // no public feed; org overrides + live index only
+		ConditionEPSS:                         SupportNone,
+		ConditionCVE:                          SupportNone,    // no Helm advisory source
+		ConditionPackageAge:                   SupportPartial, // N1: no creation-date source — see the PackageAge note in proxy_matrix.go
+		ConditionCooldown:                     SupportFull,    // index `created` (publisher-asserted), else Last-Modified
+		ConditionLicense:                      SupportPartial, // artifacthub.io/license annotation (Chart.yaml has no licence field)
+		ConditionHasProvenance:                SupportNone,    // .prov passed through, not verified
+		ConditionTyposquat:                    SupportNone,
+		ConditionCVSS:                         SupportNone,
+		ConditionReservedNamespaces:           SupportFull,
+		ConditionHasInstallScript:             SupportNone, // helm hooks not analysed (Tier 2)
+		ConditionInstallScriptFetchesRemote:   SupportNone,
+		ConditionImportTimeExecution:          SupportNone,
+		ConditionMaliciousIOC:                 SupportNone,
+		ConditionBuildRsExecutes:              SupportNone,
+		ConditionPublisherChanged:             SupportNone,
+		ConditionVersionAnomaly:               SupportNone,
+		ConditionHasHiddenUnicode:             SupportNone,
+		ConditionPublishVelocityAnomaly:       SupportNone,
+		ConditionLicenseCopyleft:              SupportPartial, // from the annotation
+		ConditionLicenseNonPermissive:         SupportPartial,
+		ConditionLicenseExceptionPresent:      SupportPartial,
+		ConditionLicenseAmbiguousClassifier:   SupportPartial,
+		ConditionLicenseUnidentified:          SupportPartial,
+		ConditionDeprecatedByMaintainer:       SupportPartial, // proxied index `deprecated: true`; hosted charts not read
+		ConditionShrinkwrapPresent:            SupportNone,
+		ConditionManifestConfusion:            SupportNone,
+		ConditionGitDependency:                SupportNone,
+		ConditionHTTPTarballDependency:        SupportNone,
+		ConditionWildcardDependencyRange:      SupportNone,
+		ConditionBadDependencySemver:          SupportNone,
+		ConditionNonRegistrySource:            SupportNone,
+		ConditionUsesEval:                     SupportNone,
+		ConditionNetworkAccess:                SupportNone,
+		ConditionShellAccess:                  SupportNone,
+		ConditionFilesystemAccess:             SupportNone,
+		ConditionEnvVarAccess:                 SupportNone,
+		ConditionNativeBinaryPresent:          SupportNone,
+		ConditionHighEntropyStrings:           SupportNone,
+		ConditionURLStrings:                   SupportNone,
+		ConditionMinifiedCode:                 SupportNone,
+		ConditionTrivialPackage:               SupportNone,
+		ConditionTooManyFiles:                 SupportNone,
+		ConditionNonExistentAuthor:            SupportNone,
+		ConditionFirstTimeCollaborator:        SupportNone,
+		ConditionSuspiciousRepoStars:          SupportNone,
+		ConditionMaintainerAccountAge:         SupportNone,
+		ConditionDangerousPickle:              SupportNone,
+		ConditionUnsafeSerializationFormat:    SupportNone,
+		ConditionModelCardInjection:           SupportNone,
+		ConditionAgentToolDangerousCapability: SupportNone,
+		ConditionMCPServerDeclared:            SupportNone,
+		ConditionPromptTemplateInjection:      SupportNone,
+		ConditionCVEIDs:                       SupportNone, // no Helm advisory source
+		ConditionFixAvailable:                 SupportNone, // no Helm advisory source
+		ConditionEndOfLife:                    SupportNone, // endoflife.date names no chart identifiers
 	},
 	EcoCargo: {
 		ConditionScorecard:                  SupportNone,
@@ -851,6 +1018,9 @@ var SupportMatrix = map[Ecosystem]map[ConditionType]SupportLevel{
 		ConditionAgentToolDangerousCapability: SupportNone,
 		ConditionMCPServerDeclared:            SupportNone,
 		ConditionPromptTemplateInjection:      SupportNone,
+		ConditionCVEIDs:                       SupportFull,    // the CVE lane's ids (EvaluationContext.CVEs)
+		ConditionFixAvailable:                 SupportFull,    // the CVE lane; unknown fails closed
+		ConditionEndOfLife:                    SupportPartial, // endoflife.date-mapped products only (core/eol); else EOL unknown
 	},
 	EcoComposer: {
 		ConditionScorecard:                  SupportNone,
@@ -923,6 +1093,9 @@ var SupportMatrix = map[Ecosystem]map[ConditionType]SupportLevel{
 		ConditionAgentToolDangerousCapability: SupportNone,
 		ConditionMCPServerDeclared:            SupportNone,
 		ConditionPromptTemplateInjection:      SupportNone,
+		ConditionCVEIDs:                       SupportFull,    // the CVE lane's ids (EvaluationContext.CVEs)
+		ConditionFixAvailable:                 SupportFull,    // the CVE lane; unknown fails closed
+		ConditionEndOfLife:                    SupportPartial, // endoflife.date-mapped products only (core/eol); else EOL unknown
 	},
 	EcoRubyGems: {
 		ConditionScorecard:                  SupportNone,
@@ -994,6 +1167,9 @@ var SupportMatrix = map[Ecosystem]map[ConditionType]SupportLevel{
 		ConditionAgentToolDangerousCapability: SupportNone,
 		ConditionMCPServerDeclared:            SupportNone,
 		ConditionPromptTemplateInjection:      SupportNone,
+		ConditionCVEIDs:                       SupportFull,    // the CVE lane's ids (EvaluationContext.CVEs)
+		ConditionFixAvailable:                 SupportFull,    // the CVE lane; unknown fails closed
+		ConditionEndOfLife:                    SupportPartial, // endoflife.date-mapped products only (core/eol); else EOL unknown
 	},
 	EcoNuGet: {
 		ConditionScorecard:                  SupportNone,
@@ -1060,6 +1236,9 @@ var SupportMatrix = map[Ecosystem]map[ConditionType]SupportLevel{
 		ConditionAgentToolDangerousCapability: SupportNone,
 		ConditionMCPServerDeclared:            SupportNone,
 		ConditionPromptTemplateInjection:      SupportNone,
+		ConditionCVEIDs:                       SupportFull,    // the CVE lane's ids (EvaluationContext.CVEs)
+		ConditionFixAvailable:                 SupportFull,    // the CVE lane; unknown fails closed
+		ConditionEndOfLife:                    SupportPartial, // endoflife.date-mapped products only (core/eol); else EOL unknown
 	},
 	EcoGo: {
 		ConditionScorecard:                  SupportNone,
@@ -1124,6 +1303,9 @@ var SupportMatrix = map[Ecosystem]map[ConditionType]SupportLevel{
 		ConditionAgentToolDangerousCapability: SupportNone,
 		ConditionMCPServerDeclared:            SupportNone,
 		ConditionPromptTemplateInjection:      SupportNone,
+		ConditionCVEIDs:                       SupportFull,    // the CVE lane's ids (EvaluationContext.CVEs)
+		ConditionFixAvailable:                 SupportFull,    // the CVE lane; unknown fails closed
+		ConditionEndOfLife:                    SupportPartial, // endoflife.date-mapped products only (core/eol); else EOL unknown
 	},
 	EcoHuggingFace: {
 		ConditionScorecard:                  SupportNone,
@@ -1185,6 +1367,9 @@ var SupportMatrix = map[Ecosystem]map[ConditionType]SupportLevel{
 		ConditionAgentToolDangerousCapability: SupportNone, // no package.json / pyproject.toml entry point
 		ConditionMCPServerDeclared:            SupportNone, // no package.json / pyproject.toml entry point
 		ConditionPromptTemplateInjection:      SupportFull, // datasets tagged `prompt`
+		ConditionCVEIDs:                       SupportFull, // the CVE lane's ids (EvaluationContext.CVEs)
+		ConditionFixAvailable:                 SupportFull, // the CVE lane; unknown fails closed
+		ConditionEndOfLife:                    SupportNone, // endoflife.date names no package identifiers for this ecosystem
 	},
 	EcoCocoaPods: {
 		ConditionScorecard:                  SupportNone,
@@ -1249,6 +1434,9 @@ var SupportMatrix = map[Ecosystem]map[ConditionType]SupportLevel{
 		ConditionAgentToolDangerousCapability: SupportNone,
 		ConditionMCPServerDeclared:            SupportNone,
 		ConditionPromptTemplateInjection:      SupportNone,
+		ConditionCVEIDs:                       SupportFull, // the CVE lane's ids (EvaluationContext.CVEs)
+		ConditionFixAvailable:                 SupportFull, // the CVE lane; unknown fails closed
+		ConditionEndOfLife:                    SupportNone, // endoflife.date names no package identifiers for this ecosystem
 	},
 	EcoSwift: {
 		ConditionScorecard:                  SupportNone,
@@ -1310,6 +1498,9 @@ var SupportMatrix = map[Ecosystem]map[ConditionType]SupportLevel{
 		ConditionAgentToolDangerousCapability: SupportNone,
 		ConditionMCPServerDeclared:            SupportNone,
 		ConditionPromptTemplateInjection:      SupportNone,
+		ConditionCVEIDs:                       SupportFull, // the CVE lane's ids (EvaluationContext.CVEs)
+		ConditionFixAvailable:                 SupportFull, // the CVE lane; unknown fails closed
+		ConditionEndOfLife:                    SupportNone, // endoflife.date names no package identifiers for this ecosystem
 	},
 	EcoDocker: {
 		ConditionScorecard:                  SupportNone,
@@ -1371,18 +1562,21 @@ var SupportMatrix = map[Ecosystem]map[ConditionType]SupportLevel{
 		ConditionAgentToolDangerousCapability: SupportNone,
 		ConditionMCPServerDeclared:            SupportNone,
 		ConditionPromptTemplateInjection:      SupportNone,
+		ConditionCVEIDs:                       SupportFull,    // the CVE lane's ids (EvaluationContext.CVEs)
+		ConditionFixAvailable:                 SupportFull,    // the CVE lane; unknown fails closed
+		ConditionEndOfLife:                    SupportPartial, // endoflife.date-mapped products only (core/eol); else EOL unknown
 	},
 	EcoAPT: {
 		ConditionScorecard:                  SupportNone,
 		ConditionMalwareIndex:               SupportPartial,
-		ConditionEPSS:                       SupportFull,
-		ConditionCVE:                        SupportFull,
+		ConditionEPSS:                       SupportPartial, // only with format_options advisory_release (distro advisory lane)
+		ConditionCVE:                        SupportPartial, // only with advisory_release; else not assessed
 		ConditionPackageAge:                 SupportNone,
 		ConditionCooldown:                   SupportPartial, // pool file Last-Modified; mirrors can make it look younger
 		ConditionLicense:                    SupportFull,
-		ConditionHasProvenance:              SupportFull, // InRelease → Packages → .deb
-		ConditionTyposquat:                  SupportNone, // low-risk
-		ConditionCVSS:                       SupportFull,
+		ConditionHasProvenance:              SupportFull,    // InRelease → Packages → .deb
+		ConditionTyposquat:                  SupportNone,    // low-risk
+		ConditionCVSS:                       SupportPartial, // only with advisory_release
 		ConditionReservedNamespaces:         SupportFull,
 		ConditionHasInstallScript:           SupportNone,
 		ConditionInstallScriptFetchesRemote: SupportNone,
@@ -1433,18 +1627,21 @@ var SupportMatrix = map[Ecosystem]map[ConditionType]SupportLevel{
 		ConditionAgentToolDangerousCapability: SupportNone,
 		ConditionMCPServerDeclared:            SupportNone,
 		ConditionPromptTemplateInjection:      SupportNone,
+		ConditionCVEIDs:                       SupportPartial, // the distro CVE lane's ids; needs advisory_release
+		ConditionFixAvailable:                 SupportPartial, // the distro CVE lane; needs advisory_release
+		ConditionEndOfLife:                    SupportPartial, // endoflife.date-mapped products only (core/eol); else EOL unknown
 	},
 	EcoYum: {
 		ConditionScorecard:                  SupportNone,
 		ConditionMalwareIndex:               SupportPartial,
-		ConditionEPSS:                       SupportFull,
-		ConditionCVE:                        SupportFull,
+		ConditionEPSS:                       SupportPartial, // only with format_options advisory_release (distro advisory lane)
+		ConditionCVE:                        SupportPartial, // only with advisory_release; else not assessed
 		ConditionPackageAge:                 SupportPartial, // N1: no creation-date source — see the PackageAge note in proxy_matrix.go
 		ConditionCooldown:                   SupportFull,    // same metadata dep as PackageAge (per-version vs per-package release date)
 		ConditionLicense:                    SupportFull,
-		ConditionHasProvenance:              SupportFull, // repomd.xml → primary.xml → .rpm
-		ConditionTyposquat:                  SupportNone, // low-risk
-		ConditionCVSS:                       SupportFull,
+		ConditionHasProvenance:              SupportFull,    // repomd.xml → primary.xml → .rpm
+		ConditionTyposquat:                  SupportNone,    // low-risk
+		ConditionCVSS:                       SupportPartial, // only with advisory_release
 		ConditionReservedNamespaces:         SupportFull,
 		ConditionHasInstallScript:           SupportNone,
 		ConditionInstallScriptFetchesRemote: SupportNone,
@@ -1492,18 +1689,21 @@ var SupportMatrix = map[Ecosystem]map[ConditionType]SupportLevel{
 		ConditionAgentToolDangerousCapability: SupportNone,
 		ConditionMCPServerDeclared:            SupportNone,
 		ConditionPromptTemplateInjection:      SupportNone,
+		ConditionCVEIDs:                       SupportPartial, // the distro CVE lane's ids; needs advisory_release
+		ConditionFixAvailable:                 SupportPartial, // the distro CVE lane; needs advisory_release
+		ConditionEndOfLife:                    SupportPartial, // endoflife.date-mapped products only (core/eol); else EOL unknown
 	},
 	EcoDNF: {
 		ConditionScorecard:                  SupportNone,
 		ConditionMalwareIndex:               SupportPartial,
-		ConditionEPSS:                       SupportFull,
-		ConditionCVE:                        SupportFull,
+		ConditionEPSS:                       SupportPartial, // only with format_options advisory_release (distro advisory lane)
+		ConditionCVE:                        SupportPartial, // only with advisory_release; else not assessed
 		ConditionPackageAge:                 SupportPartial, // N1: no creation-date source — see the PackageAge note in proxy_matrix.go
 		ConditionCooldown:                   SupportFull,    // same metadata dep as PackageAge (per-version vs per-package release date)
 		ConditionLicense:                    SupportFull,
-		ConditionHasProvenance:              SupportFull, // repomd.xml → primary.xml → .rpm
-		ConditionTyposquat:                  SupportNone, // low-risk
-		ConditionCVSS:                       SupportFull,
+		ConditionHasProvenance:              SupportFull,    // repomd.xml → primary.xml → .rpm
+		ConditionTyposquat:                  SupportNone,    // low-risk
+		ConditionCVSS:                       SupportPartial, // only with advisory_release
 		ConditionReservedNamespaces:         SupportFull,
 		ConditionHasInstallScript:           SupportNone,
 		ConditionInstallScriptFetchesRemote: SupportNone,
@@ -1551,6 +1751,9 @@ var SupportMatrix = map[Ecosystem]map[ConditionType]SupportLevel{
 		ConditionAgentToolDangerousCapability: SupportNone,
 		ConditionMCPServerDeclared:            SupportNone,
 		ConditionPromptTemplateInjection:      SupportNone,
+		ConditionCVEIDs:                       SupportPartial, // the distro CVE lane's ids; needs advisory_release
+		ConditionFixAvailable:                 SupportPartial, // the distro CVE lane; needs advisory_release
+		ConditionEndOfLife:                    SupportPartial, // endoflife.date-mapped products only (core/eol); else EOL unknown
 	},
 }
 
@@ -1621,6 +1824,10 @@ func EcosystemForFormat(format string) Ecosystem {
 		return EcoDNF
 	case "homebrew", "brew":
 		return EcoHomebrew
+	case "apk", "alpine":
+		return EcoAPK
+	case "helm":
+		return EcoHelm
 	default:
 		return ""
 	}
@@ -1801,6 +2008,15 @@ func ConditionsUsedBy(c Conditions) []ConditionType {
 	}
 	if c.PromptTemplateInjection != nil {
 		used = append(used, ConditionPromptTemplateInjection)
+	}
+	if len(c.CVEIDs) > 0 {
+		used = append(used, ConditionCVEIDs)
+	}
+	if c.FixAvailable != nil {
+		used = append(used, ConditionFixAvailable)
+	}
+	if c.EndOfLife != nil || c.EOLWithinDays != nil {
+		used = append(used, ConditionEndOfLife)
 	}
 	// Trust score is a composite signal derived from the others; it doesn't
 	// map directly to a matrix column, so we don't check it here.

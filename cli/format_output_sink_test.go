@@ -65,6 +65,7 @@ type outputSinkRecipe struct {
 // walk finds must appear here.
 var outputSinkRecipes = map[string]outputSinkRecipe{
 	"chainsaw audit export": {formats: []string{"csv", "json", "ndjson"}},
+	"chainsaw org export":   {formats: []string{"yaml", "json"}},
 	"chainsaw policy export": {
 		// Declares its OWN --output (no -o shorthand), so it never reached the
 		// global flag; the sink is its own os.WriteFile. Covered here anyway —
@@ -299,6 +300,8 @@ func outputSinkStubServer(w http.ResponseWriter, r *http.Request) {
 		})
 	case strings.HasPrefix(r.URL.Path, "/api/policies"):
 		_, _ = w.Write([]byte(`{"policies":[{"id":"p-1","name":"block-criticals","action":"block"}]}`))
+	case r.URL.Path == "/api/org/config/export":
+		_, _ = w.Write([]byte(`{"apiVersion":"chainsaw/org-config/v1","kind":"OrgConfig"}`))
 	case strings.HasPrefix(r.URL.Path, "/api/sbom"):
 		_, _ = w.Write([]byte(`{"bomFormat":"CycloneDX","specVersion":"1.5","version":1,` +
 			`"components":[{"type":"library","name":"lodash","version":"4.17.21","purl":"pkg:npm/lodash@4.17.21"}]}`))

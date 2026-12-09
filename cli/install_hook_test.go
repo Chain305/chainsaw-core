@@ -517,7 +517,42 @@ func TestMintClientCredentialsSendsDefaultExpiryDate(t *testing.T) {
 	if gotBody["client_id"] != "demo-id" {
 		t.Fatalf("client_id = %v, want demo-id", gotBody["client_id"])
 	}
-	if gotBody["client_type"] != "service-token" {
-		t.Fatalf("client_type = %v, want service-token", gotBody["client_type"])
+	// A laptop credential is the person's: "developer" is the type that
+	// removing them from the org disables. "service-token" survives it.
+	if gotBody["client_type"] != "developer" {
+		t.Fatalf("client_type = %v, want developer", gotBody["client_type"])
+	}
+}
+
+// A server older than v0.22.189 refuses "developer"; the mint retries with
+// the old type instead of writing an unauthenticated block. Any other
+// refusal is not retried.
+func TestMintClientCredentialsFallsBackOnOldServer(t *testing.T) {
+	for _, tc := range []struct {
+		refusal string
+		want    []string
+	}{
+		{`invalid client_type "developer", must be one of: end-user, service-token, ai-agent`, []string{"developer", "service-token"}},
+		{`client credential already exists: demo-id`, []string{"developer"}},
+	} {
+		var types []string
+		srv := withTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			typ, _ := body["client_type"].(string)
+			types = append(types, typ)
+			w.Header().Set("Content-Type", "application/json")
+			if typ == "developer" {
+				w.WriteHeader(http.StatusConflict)
+				_ = json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"code": "CHW-1812", "message": tc.refusal}})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"client": map[string]any{"client_id": "demo-id"}, "client_secret": "s"})
+		})
+		withConfiguredServer(t, srv.URL)
+		_, err := mintClientCredentials("demo-id")
+		if strings.Join(types, ",") != strings.Join(tc.want, ",") {
+			t.Errorf("refusal %q: asked for %v, want %v (err %v)", tc.refusal, types, tc.want, err)
+		}
 	}
 }

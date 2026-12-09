@@ -268,6 +268,8 @@ func cacheAdviceForFormat(format string) string {
 		return cacheAdviceHeading + "\nClear the Go module download cache:\n\n```bash\ngo clean -modcache\n```\n"
 	case "apt":
 		return cacheAdviceHeading + "\nClear local apt metadata before switching mirrors:\n\n```bash\nsudo apt-get clean\n```\n"
+	case "apk":
+		return cacheAdviceHeading + "\nDrop apk's cached indexes before switching repositories:\n\n```sh\nrm -f /var/cache/apk/APKINDEX.* && apk update\n```\n"
 	case "yum":
 		return cacheAdviceHeading + "\nClear Yum metadata before switching mirrors:\n\n```bash\nsudo yum clean all\n```\n"
 	case "dnf":

@@ -139,6 +139,46 @@ inputs:
       effect unless `comment-on-pr` is also true.
     required: false
     default: "false"
+  oidc:
+    description: >
+      Keyless package credential, no secret in the workflow: request the
+      job's GitHub OIDC token (github.com, or GitHub Enterprise Server 3.5
+      or later), exchange it at `<server>/api/auth/ci/token` for a
+      short-lived credential (at most 1 h) that a CI trust rule binds to
+      this repository, mask it, export it as CHAINSAW_CI_TOKEN /
+      CHAINSAW_CI_USERNAME / CHAINSAW_CI_TOKEN_EXPIRES_AT, and write the
+      package-manager config for each `oidc-registries` line. The job needs
+      `permissions: id-token: write`. The credential cannot be refreshed:
+      for a build longer than its life, mint again before the publish step
+      (run this action again, or `chainsaw ci token`).
+    required: false
+    default: "false"
+  oidc-audience:
+    description: >
+      The audience the trust rule expects, `<base>/@<org-slug>`, shown on
+      the CI trust rules page. Required with `oidc: true`. The exchange is
+      at `server` when set, otherwise at the audience's base.
+    required: false
+    default: ""
+  oidc-client-id:
+    description: >
+      The template client to mint, when several trust rules match this
+      job. Optional.
+    required: false
+    default: ""
+  oidc-registries:
+    description: >
+      One `<kind>=<url>` per line; each writes that package manager's
+      config for the job. Kinds: `npm` (~/.npmrc), `pip` (PIP_INDEX_URL,
+      UV_INDEX_URL, TWINE_USERNAME / TWINE_PASSWORD), `maven`
+      (~/.m2/settings.xml, server and mirror id `chainsaw`), `nuget`
+      (the user NuGet.Config, source `chainsaw`; push with
+      `-k "$CHAINSAW_CI_USERNAME:$CHAINSAW_CI_TOKEN"`), `cargo` (registry
+      `chainsaw` replacing crates.io, via CARGO_* variables), `docker`
+      (`docker login <host>`). Each file is written for this job only; an
+      existing one is replaced.
+    required: false
+    default: ""
 
 outputs:
   findings:
@@ -277,6 +317,101 @@ runs:
         if [ -n "$CHAINSAW_SERVER" ]; then
           echo "CHAINSAW_SERVER=$CHAINSAW_SERVER" >> "$GITHUB_ENV"
         fi
+
+    # Keyless credential (oidc: true). The OIDC token never reaches argv
+    # (pipes and --data @-); the credential is masked before anything
+    # else can print it, and is written only to files under $HOME and to
+    # $GITHUB_ENV for this job.
+    - name: Keyless Chainsaw credential (OIDC)
+      id: oidc
+      if: ${{ inputs.oidc == 'true' }}
+      shell: bash
+      env:
+        CHAINSAW_SERVER: ${{ inputs.server }}
+        OIDC_AUDIENCE: ${{ inputs.oidc-audience }}
+        OIDC_CLIENT_ID: ${{ inputs.oidc-client-id }}
+        OIDC_REGISTRIES: ${{ inputs.oidc-registries }}
+      run: |
+        set -euo pipefail
+        umask 077
+        if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] || [ -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]; then
+          echo "::error::oidc: true needs 'permissions: id-token: write' on the job (GitHub Enterprise Server: 3.5 or later)."
+          exit 1
+        fi
+        if [ -z "$OIDC_AUDIENCE" ]; then
+          echo "::error::oidc: true needs oidc-audience, <base>/@<org-slug>, as shown on the CI trust rules page."
+          exit 1
+        fi
+        base="${CHAINSAW_SERVER%/}"
+        [ -n "$base" ] || base="${OIDC_AUDIENCE%%/@*}"
+        resp="$RUNNER_TEMP/chainsaw-ci-token.json"
+        trap 'rm -f "$resp"' EXIT
+        curl -fsS -G -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+          --data-urlencode "audience=$OIDC_AUDIENCE" "$ACTIONS_ID_TOKEN_REQUEST_URL" \
+          | jq -c --arg c "$OIDC_CLIENT_ID" '{token: .value} + (if $c == "" then {} else {client_id: $c} end)' \
+          | curl -fsS -X POST "$base/api/auth/ci/token" -H "Content-Type: application/json" --data @- > "$resp" \
+          || { echo "::error::the Chainsaw exchange refused this job's OIDC token: check the CI trust rule (issuer, repository id, refs, events) and oidc-audience."; exit 1; }
+        token="$(jq -r '.token // empty' "$resp")"
+        user="$(jq -r '.username // .client_id // empty' "$resp")"
+        exp="$(jq -r '.expires_at // empty' "$resp")"
+        if [ -z "$token" ] || [ -z "$user" ]; then
+          echo "::error::the exchange answered without a credential"
+          exit 1
+        fi
+        echo "::add-mask::$token"
+        {
+          echo "CHAINSAW_CI_TOKEN=$token"
+          echo "CHAINSAW_CI_USERNAME=$user"
+          echo "CHAINSAW_CI_TOKEN_EXPIRES_AT=$exp"
+        } >> "$GITHUB_ENV"
+        echo "expires_at=$exp" >> "$GITHUB_OUTPUT"
+        while IFS= read -r line || [ -n "$line" ]; do
+          line="${line%%#*}"
+          line="$(printf '%s' "$line" | tr -d '[:space:]')"
+          [ -n "$line" ] || continue
+          kind="${line%%=*}"
+          url="${line#*=}"
+          case "$kind" in
+            npm)
+              key="${url#https://}"; key="${key#http://}"; key="${key%/}/"
+              printf 'registry=%s\n//%s:_authToken=%s\n' "$url" "$key" "$token" > "$HOME/.npmrc"
+              ;;
+            pip)
+              authed="${url/:\/\//://$user:$token@}"
+              { echo "PIP_INDEX_URL=$authed"; echo "UV_INDEX_URL=$authed"
+                echo "TWINE_USERNAME=$user"; echo "TWINE_PASSWORD=$token"; } >> "$GITHUB_ENV"
+              ;;
+            maven)
+              mkdir -p "$HOME/.m2"
+              printf '<settings>\n  <servers>\n    <server><id>chainsaw</id><username>%s</username><password>%s</password></server>\n  </servers>\n  <mirrors>\n    <mirror><id>chainsaw</id><mirrorOf>*</mirrorOf><url>%s</url></mirror>\n  </mirrors>\n</settings>\n' \
+                "$user" "$token" "$url" > "$HOME/.m2/settings.xml"
+              ;;
+            nuget)
+              mkdir -p "$HOME/.nuget/NuGet"
+              printf '<?xml version="1.0" encoding="utf-8"?>\n<configuration>\n  <packageSources>\n    <clear />\n    <add key="chainsaw" value="%s" />\n  </packageSources>\n  <packageSourceCredentials>\n    <chainsaw>\n      <add key="Username" value="%s" />\n      <add key="ClearTextPassword" value="%s" />\n    </chainsaw>\n  </packageSourceCredentials>\n</configuration>\n' \
+                "$url" "$user" "$token" > "$HOME/.nuget/NuGet/NuGet.Config"
+              ;;
+            cargo)
+              case "$url" in sparse+*) ;; *) url="sparse+$url" ;; esac
+              { echo "CARGO_REGISTRIES_CHAINSAW_INDEX=$url"
+                echo "CARGO_REGISTRIES_CHAINSAW_TOKEN=Bearer $token"
+                echo "CARGO_REGISTRY_GLOBAL_CREDENTIAL_PROVIDERS=cargo:token"
+                echo "CARGO_SOURCE_CRATES_IO_REPLACE_WITH=chainsaw"; } >> "$GITHUB_ENV"
+              ;;
+            docker)
+              if command -v docker >/dev/null; then
+                printf '%s' "$token" | docker login "$url" -u "$user" --password-stdin
+              else
+                echo "::warning::docker is not installed; skipped docker login $url"
+              fi
+              ;;
+            *)
+              echo "::error::oidc-registries: unknown kind '$kind' (npm, pip, maven, nuget, cargo, docker)"
+              exit 1
+              ;;
+          esac
+          echo "configured $kind for $url"
+        done <<< "$OIDC_REGISTRIES"
 
     - name: Run chainsaw scan-repo
       id: scan
