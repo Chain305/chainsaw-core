@@ -247,6 +247,10 @@ type EvaluationContext struct {
 	// internal/checksum/enforcer.go.
 	ChecksumUnavailable bool
 
+	// Image is set only by a docker manifest push (image_conditions.go);
+	// nil on every other path, where image conditions never match.
+	Image *ImageFacts
+
 	// OrgID is used to tag skip-audit events; best-effort, may be empty.
 	OrgID string
 }
@@ -2162,7 +2166,7 @@ func matchesConditions(ctx EvaluationContext, cond Conditions) bool {
 		return false
 	}
 
-	return true
+	return matchesImageConditions(ctx, cond)
 }
 
 // hasLicenseTag is a small helper for the Wave-1 License* conditions.

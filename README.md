@@ -144,7 +144,7 @@ Face, CocoaPods, Swift, Pub (Dart), Docker/OCI, APT, Yum, DNF, Homebrew, apk
 Homebrew the proxy enforces only the bottle download; source builds, casks and
 taps are covered on the device (see [ecosystems.md](docs/ecosystems.md)).
 
-Coverage across them is **not uniform** — of 57 policy conditions, npm supports
+Coverage across them is **not uniform** — of 58 policy conditions, npm supports
 46 fully and APT supports 9, because an upstream that publishes no maintainer
 metadata cannot produce a maintainer signal. The matrix is compiled into the
 binary ([`policy/proxy_matrix.go`](policy/proxy_matrix.go)), queryable at

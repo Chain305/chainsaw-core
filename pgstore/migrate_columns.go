@@ -133,6 +133,18 @@ func (s *Store) ensureEnhancedColumns() error {
 	if err := s.ensureCIIdentityColumns(); err != nil { // migrate_wp4_ci_identity.go
 		return err
 	}
+	if err := s.ensureFirstPartySchema(); err != nil { // migrate_wpt3_first_party.go
+		return err
+	}
+	if err := s.ensurePackageLifecycleSchema(); err != nil { // migrate_wpl_lifecycle.go
+		return err
+	}
+	if err := s.ensureDockerPushVerdictSchema(); err != nil { // migrate_wpsd_push_scan.go
+		return err
+	}
+	if err := s.ensureUploadScanSchema(); err != nil { // migrate_wpsu_upload_scan.go
+		return err
+	}
 	return nil
 }
 

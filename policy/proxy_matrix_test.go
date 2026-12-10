@@ -113,6 +113,7 @@ func TestSupportMatrixMatchesMarkdown(t *testing.T) {
 		"cve ids":       ConditionCVEIDs,
 		"fix available": ConditionFixAvailable,
 		"end of life":   ConditionEndOfLife,
+		"image publish": ConditionImagePublish,
 	}
 
 	if len(rows[0].cells) != len(columnToCondition) {

@@ -98,6 +98,12 @@
     "mcpServerDeclared":            { "type": "boolean" },
     "promptTemplateInjection":      { "type": "boolean" },
 
-    "checksumUnavailable": { "type": "boolean" }
+    "checksumUnavailable": { "type": "boolean" },
+
+    "imageLabels": {
+      "type": "object",
+      "additionalProperties": { "type": "string" },
+      "description": "Docker manifest push only (surface publish): the pushed image config's labels, read from the repository's own storage. Absent when the config could not be read (over 1 MiB, not pushed, not an image config) — treat absence as missing."
+    }
   }
 }

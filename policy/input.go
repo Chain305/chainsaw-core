@@ -192,6 +192,12 @@ type Input struct {
 	PromptTemplateInjection      bool   `json:"promptTemplateInjection,omitempty"`
 
 	ChecksumUnavailable bool `json:"checksumUnavailable,omitempty"`
+
+	// ImageLabels: the pushed image config's labels, set only at a hosted
+	// docker manifest push (surface "publish") and only when the config was
+	// read; absent otherwise, so a Rego rule requiring a label should treat
+	// absence as missing.
+	ImageLabels map[string]string `json:"imageLabels,omitempty"`
 }
 
 // MarshalInput projects an EvaluationContext + surface tag onto the
@@ -286,5 +292,6 @@ func ContextToInput(surface SurfaceTag, ctx EvaluationContext) Input {
 		MCPServerDeclared:            ctx.MCPServerDeclared,
 		PromptTemplateInjection:      ctx.PromptTemplateInjection,
 		ChecksumUnavailable:          ctx.ChecksumUnavailable,
+		ImageLabels:                  imageLabels(ctx.Image),
 	}
 }

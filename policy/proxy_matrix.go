@@ -178,6 +178,11 @@ const (
 	// it is skipped with a policy.rule.skipped audit event, and
 	// validatePolicy refuses it on a non-disabled policy.
 	ConditionEndOfLife ConditionType = "EndOfLife" // conditions.endOfLife + eolWithinDays
+	// ConditionImagePublish — conditions.imageLabelsRequired + baseImageFrom
+	// (image_conditions.go). Judged only at a hosted docker manifest push,
+	// from what the push stored: docker is partial (push yes, pull never),
+	// every other row none.
+	ConditionImagePublish ConditionType = "ImagePublish"
 )
 
 // contextOnlyConditions enumerates Wave-3 codesmell signals whose base
@@ -318,6 +323,7 @@ func AllConditions() []ConditionType {
 		ConditionCVEIDs,
 		ConditionFixAvailable,
 		ConditionEndOfLife,
+		ConditionImagePublish,
 	}
 }
 
@@ -453,6 +459,7 @@ var SupportMatrix = map[Ecosystem]map[ConditionType]SupportLevel{
 		ConditionCVEIDs:                       SupportFull,    // the CVE lane's ids (EvaluationContext.CVEs)
 		ConditionFixAvailable:                 SupportFull,    // the CVE lane; unknown fails closed
 		ConditionEndOfLife:                    SupportPartial, // endoflife.date-mapped products only (core/eol); else EOL unknown
+		ConditionImagePublish:                 SupportNone,    // docker push only
 	},
 	EcoPyPI: {
 		ConditionScorecard:                  SupportNone,
@@ -538,6 +545,7 @@ var SupportMatrix = map[Ecosystem]map[ConditionType]SupportLevel{
 		ConditionCVEIDs:                       SupportFull,    // the CVE lane's ids (EvaluationContext.CVEs)
 		ConditionFixAvailable:                 SupportFull,    // the CVE lane; unknown fails closed
 		ConditionEndOfLife:                    SupportPartial, // endoflife.date-mapped products only (core/eol); else EOL unknown
+		ConditionImagePublish:                 SupportNone,    // docker push only
 	},
 	EcoMaven: {
 		ConditionScorecard:                  SupportNone,
@@ -645,6 +653,7 @@ var SupportMatrix = map[Ecosystem]map[ConditionType]SupportLevel{
 		ConditionCVEIDs:                       SupportFull,    // the CVE lane's ids (EvaluationContext.CVEs)
 		ConditionFixAvailable:                 SupportFull,    // the CVE lane; unknown fails closed
 		ConditionEndOfLife:                    SupportPartial, // endoflife.date-mapped products only (core/eol); else EOL unknown
+		ConditionImagePublish:                 SupportNone,    // docker push only
 	},
 	// EcoPub (Dart/Flutter, pub.dev). A first-class proxied ecosystem
 	// (own resolver/facet/transformer; internal/repository.FormatPub).
@@ -729,6 +738,7 @@ var SupportMatrix = map[Ecosystem]map[ConditionType]SupportLevel{
 		ConditionCVEIDs:                       SupportFull, // the CVE lane's ids (EvaluationContext.CVEs)
 		ConditionFixAvailable:                 SupportFull, // the CVE lane; unknown fails closed
 		ConditionEndOfLife:                    SupportNone, // endoflife.date names no package identifiers for this ecosystem
+		ConditionImagePublish:                 SupportNone, // docker push only
 	},
 	// EcoHomebrew (formulae + bottles; internal/formats/homebrew). The proxy
 	// enforces only the ghcr.io bottle hop — HOMEBREW_ARTIFACT_DOMAIN rewrites
@@ -805,6 +815,7 @@ var SupportMatrix = map[Ecosystem]map[ConditionType]SupportLevel{
 		ConditionCVEIDs:                       SupportFull,    // the CVE lane's ids (EvaluationContext.CVEs)
 		ConditionFixAvailable:                 SupportFull,    // the CVE lane; unknown fails closed
 		ConditionEndOfLife:                    SupportPartial, // endoflife.date-mapped products only (core/eol); else EOL unknown
+		ConditionImagePublish:                 SupportNone,    // docker push only
 	},
 	// EcoAPK (Alpine apk; internal/formats/apk). Coordinates are name +
 	// pkgver-rN from the .apk path (proxy) or .PKGINFO (hosted upload). A
@@ -876,6 +887,7 @@ var SupportMatrix = map[Ecosystem]map[ConditionType]SupportLevel{
 		ConditionCVEIDs:                       SupportPartial, // secdb ids, only with advisory_release
 		ConditionFixAvailable:                 SupportPartial, // secdb fixed versions, only with advisory_release
 		ConditionEndOfLife:                    SupportPartial, // endoflife.date-mapped products only (core/eol); else EOL unknown
+		ConditionImagePublish:                 SupportNone,    // docker push only
 	},
 	// helm: classic HTTP chart repositories (index.yaml + .tgz). No Helm
 	// advisory or malware feed exists (OSV has no Helm ecosystem), so the
@@ -940,6 +952,7 @@ var SupportMatrix = map[Ecosystem]map[ConditionType]SupportLevel{
 		ConditionCVEIDs:                       SupportNone, // no Helm advisory source
 		ConditionFixAvailable:                 SupportNone, // no Helm advisory source
 		ConditionEndOfLife:                    SupportNone, // endoflife.date names no chart identifiers
+		ConditionImagePublish:                 SupportNone, // docker push only
 	},
 	EcoCargo: {
 		ConditionScorecard:                  SupportNone,
@@ -1021,6 +1034,7 @@ var SupportMatrix = map[Ecosystem]map[ConditionType]SupportLevel{
 		ConditionCVEIDs:                       SupportFull,    // the CVE lane's ids (EvaluationContext.CVEs)
 		ConditionFixAvailable:                 SupportFull,    // the CVE lane; unknown fails closed
 		ConditionEndOfLife:                    SupportPartial, // endoflife.date-mapped products only (core/eol); else EOL unknown
+		ConditionImagePublish:                 SupportNone,    // docker push only
 	},
 	EcoComposer: {
 		ConditionScorecard:                  SupportNone,
@@ -1096,6 +1110,7 @@ var SupportMatrix = map[Ecosystem]map[ConditionType]SupportLevel{
 		ConditionCVEIDs:                       SupportFull,    // the CVE lane's ids (EvaluationContext.CVEs)
 		ConditionFixAvailable:                 SupportFull,    // the CVE lane; unknown fails closed
 		ConditionEndOfLife:                    SupportPartial, // endoflife.date-mapped products only (core/eol); else EOL unknown
+		ConditionImagePublish:                 SupportNone,    // docker push only
 	},
 	EcoRubyGems: {
 		ConditionScorecard:                  SupportNone,
@@ -1170,6 +1185,7 @@ var SupportMatrix = map[Ecosystem]map[ConditionType]SupportLevel{
 		ConditionCVEIDs:                       SupportFull,    // the CVE lane's ids (EvaluationContext.CVEs)
 		ConditionFixAvailable:                 SupportFull,    // the CVE lane; unknown fails closed
 		ConditionEndOfLife:                    SupportPartial, // endoflife.date-mapped products only (core/eol); else EOL unknown
+		ConditionImagePublish:                 SupportNone,    // docker push only
 	},
 	EcoNuGet: {
 		ConditionScorecard:                  SupportNone,
@@ -1239,6 +1255,7 @@ var SupportMatrix = map[Ecosystem]map[ConditionType]SupportLevel{
 		ConditionCVEIDs:                       SupportFull,    // the CVE lane's ids (EvaluationContext.CVEs)
 		ConditionFixAvailable:                 SupportFull,    // the CVE lane; unknown fails closed
 		ConditionEndOfLife:                    SupportPartial, // endoflife.date-mapped products only (core/eol); else EOL unknown
+		ConditionImagePublish:                 SupportNone,    // docker push only
 	},
 	EcoGo: {
 		ConditionScorecard:                  SupportNone,
@@ -1306,6 +1323,7 @@ var SupportMatrix = map[Ecosystem]map[ConditionType]SupportLevel{
 		ConditionCVEIDs:                       SupportFull,    // the CVE lane's ids (EvaluationContext.CVEs)
 		ConditionFixAvailable:                 SupportFull,    // the CVE lane; unknown fails closed
 		ConditionEndOfLife:                    SupportPartial, // endoflife.date-mapped products only (core/eol); else EOL unknown
+		ConditionImagePublish:                 SupportNone,    // docker push only
 	},
 	EcoHuggingFace: {
 		ConditionScorecard:                  SupportNone,
@@ -1370,6 +1388,7 @@ var SupportMatrix = map[Ecosystem]map[ConditionType]SupportLevel{
 		ConditionCVEIDs:                       SupportFull, // the CVE lane's ids (EvaluationContext.CVEs)
 		ConditionFixAvailable:                 SupportFull, // the CVE lane; unknown fails closed
 		ConditionEndOfLife:                    SupportNone, // endoflife.date names no package identifiers for this ecosystem
+		ConditionImagePublish:                 SupportNone, // docker push only
 	},
 	EcoCocoaPods: {
 		ConditionScorecard:                  SupportNone,
@@ -1437,6 +1456,7 @@ var SupportMatrix = map[Ecosystem]map[ConditionType]SupportLevel{
 		ConditionCVEIDs:                       SupportFull, // the CVE lane's ids (EvaluationContext.CVEs)
 		ConditionFixAvailable:                 SupportFull, // the CVE lane; unknown fails closed
 		ConditionEndOfLife:                    SupportNone, // endoflife.date names no package identifiers for this ecosystem
+		ConditionImagePublish:                 SupportNone, // docker push only
 	},
 	EcoSwift: {
 		ConditionScorecard:                  SupportNone,
@@ -1501,6 +1521,7 @@ var SupportMatrix = map[Ecosystem]map[ConditionType]SupportLevel{
 		ConditionCVEIDs:                       SupportFull, // the CVE lane's ids (EvaluationContext.CVEs)
 		ConditionFixAvailable:                 SupportFull, // the CVE lane; unknown fails closed
 		ConditionEndOfLife:                    SupportNone, // endoflife.date names no package identifiers for this ecosystem
+		ConditionImagePublish:                 SupportNone, // docker push only
 	},
 	EcoDocker: {
 		ConditionScorecard:                  SupportNone,
@@ -1565,6 +1586,7 @@ var SupportMatrix = map[Ecosystem]map[ConditionType]SupportLevel{
 		ConditionCVEIDs:                       SupportFull,    // the CVE lane's ids (EvaluationContext.CVEs)
 		ConditionFixAvailable:                 SupportFull,    // the CVE lane; unknown fails closed
 		ConditionEndOfLife:                    SupportPartial, // endoflife.date-mapped products only (core/eol); else EOL unknown
+		ConditionImagePublish:                 SupportPartial, // hosted docker manifest push only; a pull never matches
 	},
 	EcoAPT: {
 		ConditionScorecard:                  SupportNone,
@@ -1630,6 +1652,7 @@ var SupportMatrix = map[Ecosystem]map[ConditionType]SupportLevel{
 		ConditionCVEIDs:                       SupportPartial, // the distro CVE lane's ids; needs advisory_release
 		ConditionFixAvailable:                 SupportPartial, // the distro CVE lane; needs advisory_release
 		ConditionEndOfLife:                    SupportPartial, // endoflife.date-mapped products only (core/eol); else EOL unknown
+		ConditionImagePublish:                 SupportNone,    // docker push only
 	},
 	EcoYum: {
 		ConditionScorecard:                  SupportNone,
@@ -1692,6 +1715,7 @@ var SupportMatrix = map[Ecosystem]map[ConditionType]SupportLevel{
 		ConditionCVEIDs:                       SupportPartial, // the distro CVE lane's ids; needs advisory_release
 		ConditionFixAvailable:                 SupportPartial, // the distro CVE lane; needs advisory_release
 		ConditionEndOfLife:                    SupportPartial, // endoflife.date-mapped products only (core/eol); else EOL unknown
+		ConditionImagePublish:                 SupportNone,    // docker push only
 	},
 	EcoDNF: {
 		ConditionScorecard:                  SupportNone,
@@ -1754,6 +1778,7 @@ var SupportMatrix = map[Ecosystem]map[ConditionType]SupportLevel{
 		ConditionCVEIDs:                       SupportPartial, // the distro CVE lane's ids; needs advisory_release
 		ConditionFixAvailable:                 SupportPartial, // the distro CVE lane; needs advisory_release
 		ConditionEndOfLife:                    SupportPartial, // endoflife.date-mapped products only (core/eol); else EOL unknown
+		ConditionImagePublish:                 SupportNone,    // docker push only
 	},
 }
 
@@ -2017,6 +2042,9 @@ func ConditionsUsedBy(c Conditions) []ConditionType {
 	}
 	if c.EndOfLife != nil || c.EOLWithinDays != nil {
 		used = append(used, ConditionEndOfLife)
+	}
+	if UsesImageConditions(c) {
+		used = append(used, ConditionImagePublish)
 	}
 	// Trust score is a composite signal derived from the others; it doesn't
 	// map directly to a matrix column, so we don't check it here.

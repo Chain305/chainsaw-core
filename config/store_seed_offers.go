@@ -87,7 +87,7 @@ func OfferNewSeedRepositoriesForOrg(store *pgstore.Store, orgID string, seed []R
 				return err
 			}
 			if !exists {
-				if err := upsertRepository(tx, orgID, repo); err != nil {
+				if err := upsertRepository(tx, orgID, withCreationDefaults(repo)); err != nil {
 					return err
 				}
 				added = append(added, name)

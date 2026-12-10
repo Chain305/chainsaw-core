@@ -143,6 +143,9 @@ const (
 	settingDockerLayerTimeoutSeconds    = "hooks.docker_layer.timeout_seconds"
 	settingDockerLayerOSCVEMode         = "hooks.docker_layer.os_cve_mode"
 	settingDockerLayerOSCVEExclude      = "hooks.docker_layer.os_cve_exclude_packages"
+	settingDockerPushScanMode           = "hooks.docker_push.scan_mode"
+	settingDockerPushScanMaxBytes       = "hooks.docker_push.scan_max_bytes"
+	settingDockerPushScanTimeoutSeconds = "hooks.docker_push.scan_timeout_seconds"
 	settingTrivialMaxConcurrentScans    = "hooks.trivial.max_concurrent_scans"
 	// settingRemoteDefaults carries the whole `remotes:` map as one JSON
 	// row. Per-format keys would multiply with every new ecosystem and
@@ -278,6 +281,9 @@ func applySettingsOverlay(cfg *Config, settings settingMap) {
 	settings.overlayInt(settingDockerLayerTimeoutSeconds, &cfg.Hooks.DockerLayer.TimeoutSeconds)
 	settings.overlayString(settingDockerLayerOSCVEMode, &cfg.Hooks.DockerLayer.OSCVEMode)
 	settings.overlayString(settingDockerLayerOSCVEExclude, &cfg.Hooks.DockerLayer.OSCVEExclude)
+	settings.overlayString(settingDockerPushScanMode, &cfg.Hooks.DockerPush.ScanMode)
+	settings.overlayInt64(settingDockerPushScanMaxBytes, &cfg.Hooks.DockerPush.ScanMaxBytes)
+	settings.overlayInt(settingDockerPushScanTimeoutSeconds, &cfg.Hooks.DockerPush.ScanTimeoutSeconds)
 
 	// clamav + shared data sources
 	settings.overlayBoolPtr(settingClamAVEnabled, &cfg.ClamAV.Enabled)
@@ -444,6 +450,9 @@ func (c *Config) captureExplicitRuntimeKeys() {
 func SaveToStoreForOrg(store *pgstore.Store, cfg *Config, orgID string, replaceRepos bool) error {
 	if store == nil || cfg == nil {
 		return errors.New("store and config required")
+	}
+	if err := validateStoredModes(cfg); err != nil {
+		return err
 	}
 	orgID = tenancy.NormalizeOrgID(orgID)
 	return store.WithTx(context.Background(), func(tx *sql.Tx) error {
@@ -646,6 +655,15 @@ func saveFeatureSettings(set settingSetter, cfg *Config) error {
 	if err := set(settingDockerLayerOSCVEExclude, cfg.Hooks.DockerLayer.OSCVEExclude); err != nil {
 		return err
 	}
+	if err := set(settingDockerPushScanMode, cfg.Hooks.DockerPush.ScanMode); err != nil {
+		return err
+	}
+	if err := set(settingDockerPushScanMaxBytes, strconv.FormatInt(cfg.Hooks.DockerPush.ScanMaxBytes, 10)); err != nil {
+		return err
+	}
+	if err := set(settingDockerPushScanTimeoutSeconds, strconv.Itoa(cfg.Hooks.DockerPush.ScanTimeoutSeconds)); err != nil {
+		return err
+	}
 	if err := set(settingTrivialMaxConcurrentScans, strconv.Itoa(cfg.Hooks.Trivial.MaxConcurrentScans)); err != nil {
 		return err
 	}
@@ -817,6 +835,9 @@ func saveRepositoriesTx(tx *sql.Tx, orgID string, repos []RepositoryConfig, repl
 			return err
 		}
 	}
+	if replaceRepos {
+		return pruneRepoOwnedRowsTx(tx, orgID)
+	}
 	return nil
 }
 
@@ -854,6 +875,9 @@ func ReplaceRepositoriesForOrgTx(tx *sql.Tx, orgID string, repos []RepositoryCon
 		if err := upsertRepository(tx, orgID, repo); err != nil {
 			return err
 		}
+	}
+	if err := pruneRepoOwnedRowsTx(tx, orgID); err != nil {
+		return err
 	}
 	// Seeding an org offers it every repository written here, so a later
 	// OfferNewSeedRepositoriesForOrg adds only names introduced after now.
@@ -902,7 +926,7 @@ func CreateRepositoryForOrg(store *pgstore.Store, orgID string, repo RepositoryC
 		if exists {
 			return fmt.Errorf("%q: %w", repo.Name, ErrRepositoryExists)
 		}
-		return upsertRepository(tx, orgID, repo)
+		return upsertRepository(tx, orgID, withCreationDefaults(repo))
 	})
 	if err != nil {
 		return RepositoryConfig{}, err
@@ -2001,4 +2025,19 @@ func joinCommaList(items []string) string {
 		}
 	}
 	return strings.Join(cleaned, ",")
+}
+
+// validateStoredModes refuses to persist a mode the server would not parse.
+// The settings row outlives the file it came from, and the stored value is
+// read on every request: an unknown docker push scan mode is judged enforce
+// and would refuse every pull. Boot validates too; this keeps the bad value
+// out of the database in the first place.
+func validateStoredModes(cfg *Config) error {
+	if _, err := ParseDockerPushScanMode(cfg.Hooks.DockerPush.ScanMode); err != nil {
+		return fmt.Errorf("%s: %w", settingDockerPushScanMode, err)
+	}
+	if _, err := ParseDockerOSCVEMode(cfg.Hooks.DockerLayer.OSCVEMode); err != nil {
+		return fmt.Errorf("%s: %w", settingDockerLayerOSCVEMode, err)
+	}
+	return nil
 }

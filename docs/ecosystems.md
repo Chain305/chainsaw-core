@@ -37,31 +37,31 @@ server-side scanning rather than the local `pr-scan` path.
 ## 3. The registry proxy and risk engine — 19 ecosystems
 
 Coverage is **not uniform**, and pretending otherwise would be the dishonest
-way to present this. Of the **57 policy conditions**, each ecosystem
+way to present this. Of the **58 policy conditions**, each ecosystem
 supports a different subset — an upstream that publishes no maintainer metadata
 cannot produce a maintainer signal.
 
 | Ecosystem | Full | Partial | Not supported |
 |---|---:|---:|---:|
-| npm | 46 | 5 | 6 |
-| PyPI | 47 | 5 | 5 |
-| Maven | 21 | 17 | 19 |
-| Cargo | 37 | 4 | 16 |
-| Composer | 37 | 5 | 15 |
-| RubyGems | 39 | 6 | 12 |
-| NuGet | 26 | 13 | 18 |
-| Go | 31 | 3 | 23 |
-| Hugging Face | 22 | 3 | 32 |
-| CocoaPods | 27 | 3 | 27 |
-| Swift | 22 | 9 | 26 |
-| Pub (Dart) | 20 | 12 | 25 |
-| Docker / OCI | 17 | 3 | 37 |
-| APT | 9 | 8 | 40 |
-| Yum | 10 | 8 | 39 |
-| DNF | 10 | 8 | 39 |
-| Homebrew | 16 | 6 | 35 |
-| apk | 1 | 9 | 47 |
-| Helm | 2 | 9 | 46 |
+| npm | 46 | 5 | 7 |
+| PyPI | 47 | 5 | 6 |
+| Maven | 21 | 17 | 20 |
+| Cargo | 37 | 4 | 17 |
+| Composer | 37 | 5 | 16 |
+| RubyGems | 39 | 6 | 13 |
+| NuGet | 26 | 13 | 19 |
+| Go | 31 | 3 | 24 |
+| Hugging Face | 22 | 3 | 33 |
+| CocoaPods | 27 | 3 | 28 |
+| Swift | 22 | 9 | 27 |
+| Pub (Dart) | 20 | 12 | 26 |
+| Docker / OCI | 17 | 4 | 37 |
+| APT | 9 | 8 | 41 |
+| Yum | 10 | 8 | 40 |
+| DNF | 10 | 8 | 40 |
+| Homebrew | 16 | 6 | 36 |
+| apk | 1 | 9 | 48 |
+| Helm | 2 | 9 | 47 |
 
 **Partial** means the condition is wired but the underlying signal is
 incomplete in practice — Swift licence-to-SPDX mapping, for example, or
@@ -102,7 +102,7 @@ on an unsupported condition, and at evaluation time a rule skipped for this
 reason emits a `policy.rule.skipped` audit event — so an inert rule is visible
 rather than silent.
 
-## The 57 policy conditions
+## The 58 policy conditions
 
 ```
 Scorecard                           HasHiddenUnicode                    EnvVarAccess
@@ -124,6 +124,7 @@ BuildRsExecutes                     NetworkAccess                       PromptTe
 PublisherChanged                    ShellAccess                         MaintainerAccountAge
 VersionAnomaly                      FilesystemAccess                    NonRegistrySource
 CVEIDs                              FixAvailable                        EndOfLife
+ImagePublish
 ```
 
 `CVEIDs` and `FixAvailable` (the `cveIds` and `fixAvailable` conditions)
@@ -131,6 +132,11 @@ ride the CVE lane and are supported wherever the CVE column is. `EndOfLife`
 (the `endOfLife` and `eolWithinDays` conditions) is declared ahead of its
 matcher and is "not supported" on every row: the server refuses it on an
 enabled policy, and a stored rule that sets it never matches.
+
+`ImagePublish` (the `imageLabelsRequired` and `baseImageFrom` conditions) is
+judged only when an image is pushed to a hosted docker repository, from what
+the push stored; a pull never matches it, so docker is "partial" and every other
+row "not supported".
 
 `NonRegistrySource` (the `nonRegistrySource`, `nonRegistrySourceUnpinned` and
 `nonRegistryOriginNotIn` conditions) is "not supported" on every row on

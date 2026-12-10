@@ -80,6 +80,11 @@ func populateEveryField(t *testing.T, v reflect.Value) {
 				t.Fatalf("policy.Input.%s: unhandled slice element kind %v — extend populateEveryField", name, f.Type().Elem().Kind())
 			}
 			f.Set(reflect.ValueOf([]string{name + "-a", name + "-b"}))
+		case reflect.Map:
+			if f.Type().Key().Kind() != reflect.String || f.Type().Elem().Kind() != reflect.String {
+				t.Fatalf("policy.Input.%s: unhandled map type %v — extend populateEveryField", name, f.Type())
+			}
+			f.Set(reflect.ValueOf(map[string]string{name + "-k1": name + "-v1", name + "-k2": name + "-v2"}))
 		case reflect.Pointer:
 			// Pointer fields are three-state at the Rego boundary (nil =
 			// absent, so a rule keyed on them is undefined rather than

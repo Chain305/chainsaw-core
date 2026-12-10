@@ -526,6 +526,17 @@ type Conditions struct {
 	// EOLWithinDays matches when the release cycle reaches end-of-life
 	// within N days (already-EOL included). nil=off.
 	EOLWithinDays *int `json:"eolWithinDays,omitempty" yaml:"eolWithinDays,omitempty"`
+
+	// Image conditions (image_conditions.go), judged only when an image is
+	// pushed to a hosted docker repository; never match on a pull.
+	// ImageLabelsRequired matches when the image config lacks one of these
+	// labels: "key" (any non-empty value) or "key=value". An unreadable
+	// config counts as lacking them.
+	ImageLabelsRequired []string `json:"imageLabelsRequired,omitempty" yaml:"imageLabelsRequired,omitempty"`
+	// BaseImageFrom matches when no manifest in any of these hosted docker
+	// repositories (same org) has layers equal to the image's leading
+	// layers, or when they could not be read.
+	BaseImageFrom []string `json:"baseImageFrom,omitempty" yaml:"baseImageFrom,omitempty"`
 }
 
 // pendingConditionFields lists the Conditions fields that are declared but
@@ -1353,6 +1364,9 @@ func validatePolicy(policy Policy) error {
 	}
 	if d := policy.Conditions.EOLWithinDays; d != nil && (*d < 0 || *d > 3650) {
 		return errors.New("conditions.eolWithinDays must be between 0 and 3650 days")
+	}
+	if err := validateImageConditions(policy.Conditions); err != nil {
+		return err
 	}
 	if !hasPolicyConstraint(policy) {
 		return errors.New("policy must include at least one condition or scoped target")
@@ -2359,7 +2373,7 @@ func hasPolicyCondition(conditions Conditions) bool {
 	if len(pendingConditionsSet(conditions)) > 0 {
 		return true
 	}
-	return false
+	return UsesImageConditions(conditions)
 }
 
 func hasPolicyScope(scope Scope) bool {

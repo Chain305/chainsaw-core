@@ -34,6 +34,11 @@ type Identity struct {
 	// Issuer is the OIDC issuer URL that minted the Fulcio cert
 	// (e.g. "https://token.actions.githubusercontent.com").
 	Issuer string
+	// SAN is the Fulcio certificate's subject alternative name exactly as
+	// verified (a workflow URI, an email, an otherName). Unlike BuilderID it
+	// is never replaced by the build config URI, so a caller can compare
+	// the signer identity exactly. Empty from InspectBundleIdentity.
+	SAN string
 	// SignedAt is the earliest timestamp the verify pipeline checked
 	// (transparency-log integrated time or RFC 3161), i.e. a proven upper
 	// bound on when the bundle was signed. Zero when nothing was verified —
@@ -201,6 +206,7 @@ func extractIdentity(r *verify.VerificationResult) *Identity {
 	}
 	cert := r.Signature.Certificate
 	id.Issuer = cert.Issuer
+	id.SAN = cert.SubjectAlternativeName
 	id.SourceRepo = cert.SourceRepositoryURI
 	// Prefer the build config URI (workflow ref) as BuilderID; fall back to
 	// SubjectAlternativeName.

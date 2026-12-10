@@ -69,6 +69,11 @@ var settingsBackedFields = map[string]string{
 	"Hooks.DockerLayer.OSCVEMode":      settingDockerLayerOSCVEMode,
 	"Hooks.DockerLayer.OSCVEExclude":   settingDockerLayerOSCVEExclude,
 
+	// docker push scan (WP-SD)
+	"Hooks.DockerPush.ScanMode":           settingDockerPushScanMode,
+	"Hooks.DockerPush.ScanMaxBytes":       settingDockerPushScanMaxBytes,
+	"Hooks.DockerPush.ScanTimeoutSeconds": settingDockerPushScanTimeoutSeconds,
+
 	// clamav + shared data sources
 	"ClamAV.Enabled":                              settingClamAVEnabled,
 	"ClamAV.SocketPath":                           settingClamAVSocketPath,

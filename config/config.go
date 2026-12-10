@@ -420,6 +420,40 @@ type HooksConfig struct {
 	TimeoutSeconds int                   `yaml:"timeout_seconds"`
 	Trivial        TrivialHookConfig     `yaml:"trivial"`
 	DockerLayer    DockerLayerHookConfig `yaml:"docker_layer"`
+	DockerPush     DockerPushHookConfig  `yaml:"docker_push,omitempty"`
+}
+
+// DockerPushHookConfig is the optional OS-package CVE scan of images pushed
+// to a hosted docker repository (internal/server/docker_push_scan.go). The
+// org's existing detection tool stays the system of record; this one ships
+// in shadow. Each field has a CHAINSAW_DOCKER_PUSH_SCAN_* override.
+type DockerPushHookConfig struct {
+	// ScanMode is one of DockerPushScanModes; empty means "shadow".
+	ScanMode string `yaml:"scan_mode,omitempty"`
+	// ScanMaxBytes caps the uncompressed layer bytes one push scan reads;
+	// past it the verdict is pending, never clean. Zero means 2 GiB.
+	ScanMaxBytes int64 `yaml:"scan_max_bytes,omitempty"`
+	// ScanTimeoutSeconds bounds one push scan; past it the verdict is
+	// pending. Zero means 120.
+	ScanTimeoutSeconds int `yaml:"scan_timeout_seconds,omitempty"`
+}
+
+// DockerPushScanModes are the accepted hooks.docker_push.scan_mode values:
+// off (no scan), shadow (the default: verdicts stored and reported, pushes
+// and pulls unchanged) and enforce (a blocked verdict refuses the push and
+// the pull; a pending or missing one refuses the pull, retriably).
+var DockerPushScanModes = []string{"off", "shadow", "enforce"}
+
+// ParseDockerPushScanMode normalises a mode value; "" is "shadow".
+func ParseDockerPushScanMode(raw string) (string, error) {
+	v := strings.ToLower(strings.TrimSpace(raw))
+	if v == "" {
+		return "shadow", nil
+	}
+	if !slices.Contains(DockerPushScanModes, v) {
+		return "", fmt.Errorf("docker push scan mode %q: want one of %s", raw, strings.Join(DockerPushScanModes, ", "))
+	}
+	return v, nil
 }
 
 // DockerLayerHookConfig is the YAML surface for container-image
