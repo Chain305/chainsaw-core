@@ -33,7 +33,7 @@ jobs:
         # A tag can be moved to another commit, and every workflow on it then
         # runs that commit: xygeni-action@v5 and trivy-action, 2026-03.
         # `chainsaw scan-actions --fail-on medium` flags unpinned refs.
-        uses: Chain305/chainsaw-core/enforcement/github-actions@619134d0b4c9f7dc5fc2a3b8dc4d5ea948b6f7be # v0.22.204
+        uses: Chain305/chainsaw-core/enforcement/github-actions@a2814ba19e794e44f6f3ffe30eb05f2e5116d37c # v0.22.207
         with:
           mode: warn           # warn | block
           # Uncomment to attest to a control plane:
