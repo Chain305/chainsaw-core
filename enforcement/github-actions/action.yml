@@ -94,7 +94,7 @@ inputs:
       verifies a checksum manifest served by the same host as the binary,
       and the step warns about it.
     required: false
-    default: "v0.22.204"
+    default: "v0.22.207"
   comment-on-pr:
     description: >
       Post a summary comment on the pull request with findings and a
@@ -257,12 +257,12 @@ runs:
       env:
         CHAINSAW_VERSION: ${{ inputs.version }}
         CHAINSAW_REQUIRE_SIGNATURE: "0"
-        CHAINSAW_PINNED_VERSION: v0.22.204
-        CHAINSAW_PINNED_SHA256_LINUX_AMD64: eeeda1e2fa2db243169c3209f48ed4f88d915d25eaf6d7e9199a4a57847a6440
-        CHAINSAW_PINNED_SHA256_LINUX_ARM64: 1b1ff5c87ed5cee23845600792cefd926ad2586edc1d4d2960bfc32bbe1acfd5
-        CHAINSAW_PINNED_SHA256_DARWIN_AMD64: 9c90d69599fb5c778f17932d25138e6224afa2039cae9fcb09e42d4835a500a3
-        CHAINSAW_PINNED_SHA256_DARWIN_ARM64: 3118ea0e78eb071ebe47f612cfcafa1ad179d136d3fef6e40b7924a5e1eb56a2
-        CHAINSAW_PINNED_SHA256_WINDOWS_AMD64: 20b602fad251c633411991e65ce9cab6c364d33246584a4a5f707d1d6ee1b592
+        CHAINSAW_PINNED_VERSION: v0.22.207
+        CHAINSAW_PINNED_SHA256_LINUX_AMD64: 222cf86efc29768f8a22f68390d82a96a06b6e3494977d2be1827aadfb9367f5
+        CHAINSAW_PINNED_SHA256_LINUX_ARM64: eed734dd87d26d054b31c15acea8e26d33457dc127013053f04a31f664ce763a
+        CHAINSAW_PINNED_SHA256_DARWIN_AMD64: 2b584e60212bb3883af3a52c029a86d6a523d3f544437a87f453f5da2227355d
+        CHAINSAW_PINNED_SHA256_DARWIN_ARM64: 8b7285aeda61374ef53047146a15af38b950d8415e526f31dcfc789f29357976
+        CHAINSAW_PINNED_SHA256_WINDOWS_AMD64: 22efaddf073b9ce16f110874add472a006a22906b3e0f4769e16c89f6f24157f
       run: |
         set -euo pipefail
         if command -v chainsaw >/dev/null; then
