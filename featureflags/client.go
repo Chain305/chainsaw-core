@@ -22,6 +22,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/chain305/chainsaw-core/httpclient"
 	"github.com/posthog/posthog-go"
 )
 
@@ -106,7 +107,7 @@ func (c *Client) SetOverride(flag string, value bool) {
 // rest of the server can call Eval/IsEnabled unconditionally.
 func New() *Client {
 	key := strings.TrimSpace(os.Getenv("POSTHOG_API_KEY"))
-	if key == "" {
+	if key == "" || httpclient.Offline() { // offline mode: no PostHog, flags take their defaults
 		return &Client{}
 	}
 	cfg := posthog.Config{}

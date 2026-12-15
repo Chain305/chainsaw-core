@@ -48,6 +48,6 @@ func SharedIndex() *Index {
 }
 
 func initShared() {
-	sharedClient = upstreamhttp.New(upstreamhttp.FromEnv(), upstreamhttp.WithLimiter(upstreamhttp.SharedLimiter())).HTTPClient()
+	sharedClient = upstreamhttp.New(upstreamhttp.FromEnv(), upstreamhttp.OfflineExempt("homebrew formula API and bottles from ConfiguredAPIBase, the proxy's homebrew upstream"), upstreamhttp.WithLimiter(upstreamhttp.SharedLimiter())).HTTPClient()
 	sharedIndex = NewIndex(IndexConfig{APIBase: ConfiguredAPIBase(), Client: sharedClient})
 }

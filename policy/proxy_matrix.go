@@ -889,8 +889,10 @@ var SupportMatrix = map[Ecosystem]map[ConditionType]SupportLevel{
 		ConditionEndOfLife:                    SupportPartial, // endoflife.date-mapped products only (core/eol); else EOL unknown
 		ConditionImagePublish:                 SupportNone,    // docker push only
 	},
-	// helm: classic HTTP chart repositories (index.yaml + .tgz). No Helm
-	// advisory or malware feed exists (OSV has no Helm ecosystem), so the
+	// helm: classic HTTP chart repositories (index.yaml + .tgz), and charts
+	// stored as OCI artifacts in a docker repository, judged on their
+	// Chart.yaml config blob with this row (internal/server/docker_helm_oci.go).
+	// No Helm advisory or malware feed exists (OSV has no Helm ecosystem), so the
 	// vulnerability lanes are None, never clean. Templates are never
 	// rendered and Tier 1 runs no chart analyser (hooks, hidden unicode,
 	// IOC): those lanes are None too.
@@ -900,7 +902,7 @@ var SupportMatrix = map[Ecosystem]map[ConditionType]SupportLevel{
 		ConditionEPSS:                         SupportNone,
 		ConditionCVE:                          SupportNone,    // no Helm advisory source
 		ConditionPackageAge:                   SupportPartial, // N1: no creation-date source — see the PackageAge note in proxy_matrix.go
-		ConditionCooldown:                     SupportFull,    // index `created` (publisher-asserted), else Last-Modified
+		ConditionCooldown:                     SupportFull,    // index `created` (publisher-asserted), else Last-Modified; OCI: the created annotation only
 		ConditionLicense:                      SupportPartial, // artifacthub.io/license annotation (Chart.yaml has no licence field)
 		ConditionHasProvenance:                SupportNone,    // .prov passed through, not verified
 		ConditionTyposquat:                    SupportNone,
@@ -920,7 +922,7 @@ var SupportMatrix = map[Ecosystem]map[ConditionType]SupportLevel{
 		ConditionLicenseExceptionPresent:      SupportPartial,
 		ConditionLicenseAmbiguousClassifier:   SupportPartial,
 		ConditionLicenseUnidentified:          SupportPartial,
-		ConditionDeprecatedByMaintainer:       SupportPartial, // proxied index `deprecated: true`; hosted charts not read
+		ConditionDeprecatedByMaintainer:       SupportPartial, // proxied index `deprecated: true`; OCI: Chart.yaml `deprecated`; classic hosted charts not read
 		ConditionShrinkwrapPresent:            SupportNone,
 		ConditionManifestConfusion:            SupportNone,
 		ConditionGitDependency:                SupportNone,

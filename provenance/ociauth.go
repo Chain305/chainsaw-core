@@ -62,7 +62,7 @@ type cachedToken struct {
 // concurrent use.
 func NewOCITransport(base *http.Client) *OCITransport {
 	if base == nil {
-		base = httpclient.New()
+		base = httpclient.New(httpclient.OfflineGated())
 	}
 	return &OCITransport{
 		client: base,

@@ -16,6 +16,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/chain305/chainsaw-core/offline"
 )
 
 // goTopSeed is the embedded fallback popular-modules list for Go. Used when
@@ -233,8 +235,10 @@ func NewFetcher(logger *slog.Logger, opts ...FetcherOption) *Fetcher {
 	transport.TLSClientConfig = &tls.Config{MinVersion: tls.VersionTLS12}
 	f := &Fetcher{
 		client: &http.Client{
-			Timeout:   30 * time.Second,
-			Transport: transport,
+			Timeout: 30 * time.Second,
+			// Popular-package lists are public enrichment: offline mode
+			// refuses them (the bundle or local datasets serve instead).
+			Transport: offline.Gate(transport),
 			CheckRedirect: func(req *http.Request, via []*http.Request) error {
 				if len(via) >= 5 {
 					return fmt.Errorf("too many redirects")

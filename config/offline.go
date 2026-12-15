@@ -14,6 +14,11 @@ package config
 //  3. false (the historical default).
 //
 // The value of IsOffline() drives gates in:
+//   - core/httpclient (SetOffline at boot) : every client built with
+//     httpclient/upstreamhttp OfflineGated refuses its requests (registry
+//     metadata, deps.dev, download counts, provenance, public feeds,
+//     PostHog); OfflineExempt clients (proxy upstreams, admin-configured
+//     destinations) are not affected.
 //   - internal/trivydb : skip OCI registry pulls.
 //   - internal/billy (via internal/server/billy.go) : 503 on chat endpoints.
 //   - internal/datasource : startup_sync defaults to false; periodic

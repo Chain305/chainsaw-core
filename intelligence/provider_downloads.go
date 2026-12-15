@@ -67,7 +67,7 @@ var (
 
 func getDownloadsClient() *upstreamhttp.Client {
 	downloadsClientOnce.Do(func() {
-		downloadsClient = upstreamhttp.New(upstreamhttp.FromEnv(),
+		downloadsClient = upstreamhttp.New(upstreamhttp.FromEnv(), upstreamhttp.OfflineGated(),
 			upstreamhttp.WithLimiter(upstreamhttp.SharedLimiter()), upstreamhttp.WithMaxRetries(0))
 	})
 	return downloadsClient
@@ -102,7 +102,7 @@ func Wave4Do(req *http.Request) (*http.Response, error) {
 		return override(req)
 	}
 	wave4ClientOnce.Do(func() {
-		wave4Client = upstreamhttp.New(upstreamhttp.FromEnv(), upstreamhttp.WithLimiter(upstreamhttp.SharedLimiter()))
+		wave4Client = upstreamhttp.New(upstreamhttp.FromEnv(), upstreamhttp.OfflineGated(), upstreamhttp.WithLimiter(upstreamhttp.SharedLimiter()))
 	})
 	return wave4Client.Do(req)
 }

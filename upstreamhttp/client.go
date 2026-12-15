@@ -23,6 +23,9 @@ type Client struct {
 	limiter HostLimiter
 	base    *http.Client
 	now     func() time.Time
+	// offlineGated: Do refuses with httpclient.ErrOffline while
+	// httpclient.Offline() (OfflineGated).
+	offlineGated bool
 }
 
 // Option configures a Client at construction time. Options are
@@ -43,6 +46,20 @@ func WithLimiter(l HostLimiter) Option {
 // client with a 30s timeout and the default transport.
 func WithBaseClient(base *http.Client) Option {
 	return func(c *Client) { c.base = base }
+}
+
+// OfflineGated makes Do refuse every request with httpclient.ErrOffline,
+// before the limiter, while offline mode is on: for enrichment and
+// telemetry clients (see core/httpclient/offline.go).
+func OfflineGated() Option {
+	return func(c *Client) { c.offlineGated = true }
+}
+
+// OfflineExempt records why offline mode does not stop this client (it
+// reaches only operator-configured hosts, such as the proxy's upstreams).
+// The source guard requires one of the two; it changes nothing at run time.
+func OfflineExempt(reason string) Option {
+	return func(*Client) {}
 }
 
 // WithNowFunc overrides the time source used for Retry-After HTTP-date
@@ -150,6 +167,12 @@ func (c *Client) HTTPClient() *http.Client {
 func (c *Client) Do(req *http.Request) (*http.Response, error) {
 	if req == nil {
 		return nil, fmt.Errorf("upstreamhttp: nil request")
+	}
+	if c.offlineGated && httpclient.Offline() {
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
+		return nil, httpclient.ErrOffline
 	}
 	ctx := req.Context()
 	host := normaliseHost(req)

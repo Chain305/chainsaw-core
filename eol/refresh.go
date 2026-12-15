@@ -28,7 +28,7 @@ func Fetch(ctx context.Context, client *http.Client, url string) (*Dataset, erro
 		url = DefaultFeedURL
 	}
 	if client == nil {
-		client = httpclient.New(httpclient.WithTimeout(60*time.Second),
+		client = httpclient.New(httpclient.OfflineGated(), httpclient.WithTimeout(60*time.Second),
 			httpclient.WithoutSSRFGuard("pinned public feed host or operator-set mirror; no tenant input"))
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)

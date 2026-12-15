@@ -323,7 +323,7 @@ func NewChecker(logger *slog.Logger, opts ...CheckerOption) *Checker {
 		// repository's operator-set remote base, so this is a
 		// tenant-influenced egress path (P8-52). WithHTTPClient can still
 		// swap this out below; every replacement must be guarded too.
-		client:   httpclient.New(httpclient.WithTimeout(15*time.Second), httpclient.WithSSRFGuard()),
+		client:   httpclient.New(httpclient.OfflineGated(), httpclient.WithTimeout(15*time.Second), httpclient.WithSSRFGuard()),
 		logger:   logger,
 		checkers: map[string]EcosystemChecker{},
 		disabled: map[string]bool{},

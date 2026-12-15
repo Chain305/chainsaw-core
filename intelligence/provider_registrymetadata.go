@@ -212,9 +212,10 @@ var (
 
 func registryMetadataHTTPClient() *http.Client {
 	registryMetadataClientOnce.Do(func() {
-		base := httpclient.New(httpclient.WithTimeout(60 * time.Second))
+		base := httpclient.New(httpclient.OfflineGated(), httpclient.WithTimeout(60*time.Second))
 		registryMetadataUpstream = upstreamhttp.New(
 			upstreamhttp.FromEnv(),
+			upstreamhttp.OfflineGated(),
 			upstreamhttp.WithBaseClient(base),
 			upstreamhttp.WithLimiter(upstreamhttp.SharedLimiter()),
 			upstreamhttp.WithMaxRetries(0),

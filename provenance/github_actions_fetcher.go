@@ -35,7 +35,7 @@ type GitHubAPIFetcher struct {
 // calls allowed but rate-limited).
 func NewGitHubAPIFetcher(httpClient *http.Client, token string) *GitHubAPIFetcher {
 	if httpClient == nil {
-		httpClient = httpclient.New()
+		httpClient = httpclient.New(httpclient.OfflineGated())
 	}
 	return &GitHubAPIFetcher{HTTP: httpClient, Token: token}
 }

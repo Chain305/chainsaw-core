@@ -422,8 +422,8 @@ func (s *DefaultService) tryFetchArtifact(ctx context.Context, eco, name, versio
 // It goes through the process-wide limiter, so the background mark on a
 // dependency scan's context holds it to its share of each host's rate and a
 // host's 429 pauses it.
-var autoDepHTTPClient = upstreamhttp.New(upstreamhttp.FromEnv(),
-	upstreamhttp.WithBaseClient(httpclient.New(
+var autoDepHTTPClient = upstreamhttp.New(upstreamhttp.FromEnv(), upstreamhttp.OfflineGated(),
+	upstreamhttp.WithBaseClient(httpclient.New(httpclient.OfflineGated(),
 		httpclient.WithTimeout(autoDepResolveTimeout),
 		httpclient.WithSSRFGuard(),
 	)),

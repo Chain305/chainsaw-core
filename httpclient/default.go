@@ -19,6 +19,7 @@ type defaultClientConfig struct {
 	ssrfGuard           bool
 	unguardedReason     string
 	privateNetwork      bool // WithPrivateNetwork
+	offlineGated        bool // OfflineGated
 }
 
 // DefaultOption configures an HTTP client built by New. The name is
@@ -189,6 +190,11 @@ func New(opts ...DefaultOption) *http.Client {
 		rt = cfg.transportFn(base)
 	}
 	rt = withEgressCounting(rt)
+	if cfg.offlineGated {
+		// Outside the counter: a refused request never reaches the network,
+		// so it is not an egress attempt.
+		rt = OfflineGate(rt)
+	}
 	client := &http.Client{Transport: rt, Timeout: cfg.timeout}
 	if cfg.ssrfGuard {
 		// Refuse redirects rather than re-validating each hop: the

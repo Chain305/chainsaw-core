@@ -33,11 +33,11 @@ func WrapClient(client *http.Client, registryBase *url.URL, git *GitUpstream) *h
 		// F-12: previously fell back to http.DefaultClient (no timeout,
 		// MaxIdleConnsPerHost=2). httpclient.New gives the same drop-in
 		// shape with the chainsaw-tuned transport pool.
-		client = httpclient.New()
+		client = httpclient.New(httpclient.OfflineExempt("the proxy's upstream, an internal mirror in an air-gapped install"))
 	}
 	base := client.Transport
 	if base == nil {
-		base = httpclient.New().Transport // guarded, never DefaultTransport
+		base = httpclient.New(httpclient.OfflineExempt("the proxy's upstream, an internal mirror in an air-gapped install")).Transport // guarded, never DefaultTransport
 	}
 	wrapped := *client
 	wrapped.Transport = &CompositeRoundTripper{

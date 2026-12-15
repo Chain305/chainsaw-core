@@ -114,7 +114,7 @@ type GitHubAPIRefResolver struct {
 // token may be empty (anonymous, rate-limited). cache may be nil.
 func NewGitHubAPIRefResolver(httpClient *http.Client, token string, cache DigestCache) *GitHubAPIRefResolver {
 	if httpClient == nil {
-		httpClient = httpclient.New()
+		httpClient = httpclient.New(httpclient.OfflineGated())
 	}
 	return &GitHubAPIRefResolver{HTTPClient: httpClient, Token: token, Cache: cache}
 }
@@ -255,7 +255,7 @@ func (r *GitHubAPIRefResolver) baseURL() string {
 func (r *GitHubAPIRefResolver) getJSON(ctx context.Context, url string, out interface{}) error {
 	client := r.HTTPClient
 	if client == nil {
-		client = httpclient.New()
+		client = httpclient.New(httpclient.OfflineGated())
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
