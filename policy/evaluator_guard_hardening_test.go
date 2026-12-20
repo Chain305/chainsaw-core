@@ -8,9 +8,12 @@ import (
 // --- B9: checksum-unavailable fail-open contract lock ---------------------
 //
 // When ctx.ChecksumUnavailable is true, a policy whose decision depends
-// on integrity-derived signals (isVulnerable → ConditionCVE, or
-// hasProvenance) is SKIPPED with SkipReasonChecksumUnavailable and the
-// evaluator falls open (does not block). This is INTENTIONAL per the
+// on an artifact-bound integrity signal (hasProvenance) is SKIPPED with
+// SkipReasonChecksumUnavailable and the evaluator falls open (does not
+// block). Vulnerability conditions are NOT in that set — advisories key
+// on name@version, not bytes — and are pinned live by
+// TestSecurityGuard_ChecksumUnavailableNeverSkipsVulnConditions below.
+// The hasProvenance skip is INTENTIONAL per the
 // two-layer fail-posture design: infra/signal-unavailable fails CLOSED
 // at admission (failmode.go / webhook) and at publish (opt-in Rego
 // input.signalsUnavailable), NOT inside the native evaluator loop.
@@ -19,7 +22,7 @@ import (
 // reason (loss of operator visibility). See B9 in the remediation plan.
 
 // TestChecksumUnavailable_HasProvenance_SkippedFailOpen exercises the
-// hasProvenance branch (the isVulnerable branch is covered by
+// hasProvenance branch (also covered, with an ecosystem set, by
 // TestEvaluateEmitsChecksumUnavailableSkip). The policy WOULD block
 // (hasProvenance:true against a context whose provenance is missing) —
 // but with ChecksumUnavailable it must be skipped and fail open.
@@ -99,6 +102,70 @@ func TestChecksumAvailable_HasProvenance_Enforces(t *testing.T) {
 	res := (&Evaluator{}).EvaluateWithPolicies(ctx, []Policy{pol}, 0)
 	if res.Action != ModeBlock {
 		t.Fatalf("with checksum available the provenance rule must enforce, got %s", res.Action)
+	}
+}
+
+// TestSecurityGuard_ChecksumUnavailableNeverSkipsVulnConditions pins the
+// fix for a production fail-open (v0.22.210): detectChecksumUnavailable
+// listed isVulnerable, so ChecksumUnavailable — set from any stored row
+// with an actual hash and no declared one, which was every npm/pypi/
+// composer version fetched once — discarded every isVulnerable policy,
+// the seeded CISA KEV block included. Advisories key on name@version,
+// never on artifact bytes, so no vulnerability condition may ride the
+// checksum skip.
+//
+// Mutation proof: re-add `if p.Conditions.IsVulnerable != nil {
+// affected = append(affected, ConditionCVE) }` to
+// detectChecksumUnavailable and every subtest goes red.
+func TestSecurityGuard_ChecksumUnavailableNeverSkipsVulnConditions(t *testing.T) {
+	t.Parallel()
+	yes, no := true, false
+	f := func(v float64) *float64 { return &v }
+
+	// (a) every vulnerability condition, alone, is never checksum-gated.
+	for name, c := range map[string]Conditions{
+		"isVulnerable":       {IsVulnerable: &yes},
+		"isVulnerable=false": {IsVulnerable: &no},
+		"inKev":              {InKEV: &yes},
+		"cvssMin":            {CVSSMin: f(9)},
+		"cvssMax":            {CVSSMax: f(4)},
+		"epssMin":            {EPSSMin: f(0.5)},
+		"epssMax":            {EPSSMax: f(0.1)},
+		"cveIds":             {CVEIDs: []string{"CVE-2023-44487"}},
+		"fixAvailable":       {FixAvailable: &yes},
+		"seeded KEV rule":    {IsVulnerable: &yes, InKEV: &yes},
+	} {
+		if got := detectChecksumUnavailable(EvaluationContext{ChecksumUnavailable: true}, Policy{Conditions: c}); len(got) != 0 {
+			t.Errorf("%s: vulnerability condition rides the checksum skip: %v", name, got)
+		}
+	}
+
+	// (b) end to end: the seeded KEV block refuses a KEV-listed version
+	// whose stored row has an actual hash and no declared one, on each
+	// ecosystem whose declared-hash lookup came back empty in prod.
+	kev := Policy{
+		ID: "seed-kev", Name: "Block known-exploited vulnerabilities (CISA KEV)",
+		Precedence: 105, Mode: ModeBlock, Status: StatusEnabled, CreatedAt: time.Now(),
+		Conditions: Conditions{IsVulnerable: &yes, InKEV: &yes},
+	}
+	for _, format := range []string{"npm", "pypi", "composer"} {
+		auditor := &captureAuditor{}
+		eval := (&Evaluator{}).WithSkipAuditor(auditor)
+		ctx := EvaluationContext{
+			Repository: format + "-remote", RepositoryFormat: format,
+			PackageName: "pkg", PackageVersion: "1.0.0",
+			ChecksumUnavailable: true,
+			IsVulnerable:        true, InKEV: true, CVEs: []string{"CVE-2023-44487"},
+		}
+		res := eval.EvaluateWithPolicies(ctx, []Policy{kev}, 0)
+		if res.Action != ModeBlock || res.MatchedPolicy == nil || res.MatchedPolicy.ID != kev.ID {
+			t.Errorf("%s: KEV block must refuse with checksum unavailable, got %s (%+v)", format, res.Action, res.MatchedPolicy)
+		}
+		for _, ev := range auditor.snapshot() {
+			if ev.Reason == SkipReasonChecksumUnavailable {
+				t.Errorf("%s: KEV rule skipped as checksum_unavailable: %+v", format, ev)
+			}
+		}
 	}
 }
 

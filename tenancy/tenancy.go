@@ -29,10 +29,19 @@ const (
 	PermReposManage      = "repos:manage"
 	PermSettingsRead     = "settings:read"
 	PermSettingsUpdate   = "settings:update"
-	PermPoliciesRead     = "policies:read"
-	PermPoliciesManage   = "policies:manage"
-	PermExceptionsRead   = "exceptions:read"
-	PermExceptionsManage = "exceptions:manage"
+	// PermSettingsEnforcement gates changing the org's enforcement
+	// switches through PATCH /api/settings: blocking_mode (whether Block
+	// policies refuse at all) and index_filter.vulnerable (whether indexes
+	// hide refused versions). settings:update alone may change every other
+	// general setting but not these. Held by global-admin, org-admin and
+	// org-owner only (owner decision 2026-12-19): turning blocking off
+	// disarms every Block policy in the org, so a delegated settings role
+	// (org-manager) must not hold it.
+	PermSettingsEnforcement = "settings:enforcement"
+	PermPoliciesRead        = "policies:read"
+	PermPoliciesManage      = "policies:manage"
+	PermExceptionsRead      = "exceptions:read"
+	PermExceptionsManage    = "exceptions:manage"
 	// PermExceptionsRequest lets a caller ask for an exception: POST
 	// /api/exceptions with it alone always writes the row as
 	// pending_approval, whatever the org's approval setting, so it can never
@@ -171,6 +180,7 @@ var rolePermissions = map[string][]string{
 		PermReposManage,
 		PermSettingsRead,
 		PermSettingsUpdate,
+		PermSettingsEnforcement,
 		PermPoliciesRead,
 		PermPoliciesManage,
 		PermExceptionsRead,
@@ -212,6 +222,7 @@ var rolePermissions = map[string][]string{
 		PermReposManage,
 		PermSettingsRead,
 		PermSettingsUpdate,
+		PermSettingsEnforcement,
 		PermPoliciesRead,
 		PermPoliciesManage,
 		PermExceptionsRead,
@@ -253,6 +264,7 @@ var rolePermissions = map[string][]string{
 		PermReposManage,
 		PermSettingsRead,
 		PermSettingsUpdate,
+		PermSettingsEnforcement,
 		PermPoliciesRead,
 		PermPoliciesManage,
 		PermExceptionsRead,

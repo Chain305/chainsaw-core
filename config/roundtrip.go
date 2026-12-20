@@ -209,6 +209,11 @@ var ephemeralFields = map[string]string{
 		"backfill writes INTO repositories.client_configuration_guide_template; it is " +
 		"the source of that column, not a column itself.",
 
+	"Malware.Enforcement": "deployment-level known-malware switch (enforce | monitor), " +
+		"read from CHAINSAW_MALWARE_ENFORCEMENT or the --config YAML at boot. Settings " +
+		"rows are per org, so persisting it would hand the default org a row that turns " +
+		"malware refusal off; a boot without either source falls back to enforce.",
+
 	"Policies": "policy documents are stored in their own table by core/policy " +
 		"(NormalizePolicy + the policy store), not as settings kv rows. The YAML " +
 		"`policies:` block is a first-boot seed: cmd/chainsaw-proxy captures it " +

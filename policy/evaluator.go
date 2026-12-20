@@ -1044,12 +1044,13 @@ func (e *Evaluator) evaluatePolicies(ctx EvaluationContext, policies []Policy, e
 			continue
 		}
 
-		// PR 12: if the upstream couldn't give us a declared hash, any
-		// policy whose decision depends on integrity signals (isVulnerable,
-		// hasProvenance) would evaluate against potentially-tampered
-		// metadata. We emit a distinct skip reason so operators can
-		// distinguish "no signal" from "real mismatch" without grepping
-		// logs.
+		// PR 12: if the upstream couldn't give us a declared hash, a
+		// policy whose decision depends on an artifact-bound integrity
+		// signal (hasProvenance) would evaluate against bytes we could not
+		// tie to the upstream. We emit a distinct skip reason so operators
+		// can distinguish "no signal" from "real mismatch" without
+		// grepping logs. Vulnerability conditions are NOT skipped here:
+		// see detectChecksumUnavailable.
 		if ctx.ChecksumUnavailable {
 			if skipped := detectChecksumUnavailable(ctx, policy); len(skipped) > 0 {
 				e.recordSkipped(ctx, policy, skipped, SkipReasonChecksumUnavailable)
@@ -1197,19 +1198,19 @@ func (e *Evaluator) detectUnsupported(ctx EvaluationContext, p Policy) []Conditi
 
 // detectChecksumUnavailable returns the conditions whose evaluation
 // depends on checksum-derived signals when the context reports no
-// declared hash. Currently isVulnerable (maps to ConditionCVE in the
-// proxy compatibility matrix) and hasProvenance — both chain back
-// through supply-chain integrity to the artifact bytes. Returns
-// empty when ChecksumUnavailable is false or the policy uses neither
-// condition.
+// declared hash. Only hasProvenance: an attestation binds a digest of
+// the artifact bytes. Returns empty when the policy does not use it.
+//
+// Vulnerability conditions (isVulnerable, inKev, cvss*, epss*, cveIds,
+// fixAvailable) must NEVER be listed here. Advisories key on
+// name@version, not on artifact bytes, so a missing upstream hash says
+// nothing about them — and skipping the whole policy turned every
+// isVulnerable block, the seeded CISA KEV rule included, into an allow
+// for any npm/pypi/composer version fetched once in the org (their
+// declared-hash lookup always came back empty). Guarded by
+// TestSecurityGuard_ChecksumUnavailableNeverSkipsVulnConditions.
 func detectChecksumUnavailable(_ EvaluationContext, p Policy) []ConditionType {
 	var affected []ConditionType
-	if p.Conditions.IsVulnerable != nil {
-		// isVulnerable is reported under ConditionCVE in
-		// proxy_matrix.go (see ConditionsUsedBy) — mirror that here
-		// so downstream audit sinks see a consistent condition name.
-		affected = append(affected, ConditionCVE)
-	}
 	if p.Conditions.HasProvenance != nil {
 		affected = append(affected, ConditionHasProvenance)
 	}

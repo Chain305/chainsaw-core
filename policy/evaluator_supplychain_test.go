@@ -401,37 +401,38 @@ func TestEvaluateSkipsUnsupportedMavenInstallScript(t *testing.T) {
 
 // TestEvaluateEmitsChecksumUnavailableSkip — PR 12.
 //
-// A policy that depends on integrity-derived signals (isVulnerable or
-// hasProvenance) must emit a distinct `checksum_unavailable` skip
+// A policy that depends on an artifact-bound integrity signal
+// (hasProvenance) must emit a distinct `checksum_unavailable` skip
 // audit event when the request's ChecksumUnavailable flag is set.
 // The reason must NOT be `unsupported_ecosystem` — that's reserved
-// for matrix-❌ conditions.
+// for matrix-❌ conditions. Vulnerability conditions are never skipped
+// this way: TestSecurityGuard_ChecksumUnavailableNeverSkipsVulnConditions.
 func TestEvaluateEmitsChecksumUnavailableSkip(t *testing.T) {
 	store, _ := NewStore(nil)
 	auditor := &captureAuditor{}
 	eval := NewEvaluator(store).WithSkipAuditor(auditor)
 
 	ctx := EvaluationContext{
-		Repository:          "my-go-proxy",
-		RepositoryFormat:    "go",
-		PackageName:         "example.com/foo",
+		Repository:          "npmjs",
+		RepositoryFormat:    "npm",
+		PackageName:         "foo",
 		PackageVersion:      "1.0.0",
 		ChecksumUnavailable: true,
-		// isVulnerable is false so if the matcher were reached, the
-		// policy (which requires isVulnerable: true) would not match
+		// HasProvenance is true so if the matcher were reached, the
+		// policy (which requires hasProvenance: false) would not match
 		// anyway — but the point of the skip-audit is to fire BEFORE
 		// matching so operators see the coverage gap.
-		IsVulnerable: false,
+		HasProvenance: true,
 	}
 
-	wantVuln := true
+	no := false
 	pol := Policy{
-		ID:         "pol-go-block-vuln",
+		ID:         "pol-npm-block-unattested",
 		Precedence: 10,
 		Mode:       ModeBlock,
 		Status:     StatusEnabled,
 		CreatedAt:  time.Now(),
-		Conditions: Conditions{IsVulnerable: &wantVuln},
+		Conditions: Conditions{HasProvenance: &no},
 	}
 
 	result := eval.EvaluateWithPolicies(ctx, []Policy{pol}, 0)
@@ -446,9 +447,8 @@ func TestEvaluateEmitsChecksumUnavailableSkip(t *testing.T) {
 	if events[0].Reason != SkipReasonChecksumUnavailable {
 		t.Errorf("reason: want %s, got %s", SkipReasonChecksumUnavailable, events[0].Reason)
 	}
-	if events[0].Condition != string(ConditionCVE) {
-		t.Errorf("condition: want %s (IsVulnerable maps here in proxy_matrix), got %s",
-			ConditionCVE, events[0].Condition)
+	if events[0].Condition != string(ConditionHasProvenance) {
+		t.Errorf("condition: want %s, got %s", ConditionHasProvenance, events[0].Condition)
 	}
 }
 

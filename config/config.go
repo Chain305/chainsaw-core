@@ -252,6 +252,35 @@ type MalwareConfig struct {
 	// could not add an image the seed lacked (checkmarx/kics, 2026-04).
 	DockerFeedURL      string `yaml:"docker_feed_url"`
 	HuggingFaceFeedURL string `yaml:"huggingface_feed_url"`
+	// Enforcement is the deployment's known-malware posture: "enforce"
+	// (default, also when empty) refuses every known-malicious download
+	// regardless of an org's blocking_mode; "monitor" records the match
+	// (flagged event, install.flagged webhook) and serves it.
+	// CHAINSAW_MALWARE_ENFORCEMENT wins over the YAML. Operator-only and
+	// deliberately never a settings row (roundtrip.go ephemeralFields):
+	// settings rows are per org, and no tenant may turn this off.
+	Enforcement string `yaml:"enforcement"`
+}
+
+// Known-malware enforcement modes (MalwareConfig.Enforcement).
+const (
+	MalwareEnforcementEnforce = "enforce"
+	MalwareEnforcementMonitor = "monitor"
+)
+
+// EnforcementMode returns the effective known-malware mode. Empty is
+// enforce; any other unknown value is an error, and the proxy refuses to
+// start on it rather than guess.
+func (m MalwareConfig) EnforcementMode() (string, error) {
+	switch v := strings.ToLower(envOr("CHAINSAW_MALWARE_ENFORCEMENT", m.Enforcement)); v {
+	case "", MalwareEnforcementEnforce:
+		return MalwareEnforcementEnforce, nil
+	case MalwareEnforcementMonitor:
+		return MalwareEnforcementMonitor, nil
+	default:
+		return "", fmt.Errorf("CHAINSAW_MALWARE_ENFORCEMENT / malware.enforcement = %q: want %q or %q",
+			v, MalwareEnforcementEnforce, MalwareEnforcementMonitor)
+	}
 }
 
 // DockerFeed returns the effective Docker malware feed URL.
