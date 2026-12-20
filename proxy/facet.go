@@ -328,7 +328,7 @@ func (f *facet) tryCacheHit(ctx context.Context, logicalPath string) (*Response,
 	}
 
 	stale := false
-	if f.metadataExpired(logicalPath, content.Metadata) {
+	if f.metadataExpired(logicalPath, content.Metadata) || f.staleRevision(logicalPath, content.Metadata) {
 		if f.upstreamReachable() {
 			// Expired with a live upstream: treat as a miss so the
 			// fetch path revalidates (conditionally — see
@@ -684,6 +684,9 @@ func (f *facet) storeUpstream(fetchCtx context.Context, remote RemoteDefinition,
 		ReleasedAt:      releaseTimestamp(remoteResp),
 		CachedAt:        time.Now().UTC(),
 		ExtraHeaders:    captureExtraHeaders(remoteResp.Header),
+		// Stamped on every fill, transformed or not: staleRevision only
+		// asks about the paths the transformer rewrites.
+		TransformRevision: f.rewriteRevision(),
 	}
 	if isTagsListPath(f.format, logicalPath) {
 		rewriteTagsListLink(meta.ExtraHeaders)
@@ -1217,6 +1220,11 @@ func (f *facet) addRevalidationHeaders(ctx context.Context, logicalPath string, 
 	if err != nil || content == nil {
 		return false
 	}
+	// Another transformer revision's output: upstream's 304 would confirm
+	// the old body, so fetch the document whole.
+	if f.staleRevision(logicalPath, content.Metadata) {
+		return false
+	}
 	added := false
 	if etag := strings.TrimSpace(content.Metadata.ETag); etag != "" {
 		header.Set("If-None-Match", etag)
@@ -1451,6 +1459,35 @@ type RemoteURLMapper func(logicalPath string, base *url.URL) *RemoteURLMapping
 type ResponseTransformer interface {
 	ShouldTransform(logicalPath string, resp *http.Response) bool
 	Transform(ctx context.Context, logicalPath string, body []byte) ([]byte, error)
+}
+
+// RevisionedTransformer is a ResponseTransformer that names the revision of
+// what it writes. The facet stores the transformed body, under upstream's
+// validators, so a change to the transformer would otherwise never reach a
+// cached document: every revalidation answers 304 and the old output is
+// served on. Bump Revision when the stored output changes; each document
+// stored under another revision is then fetched whole once (staleRevision).
+type RevisionedTransformer interface {
+	ResponseTransformer
+	Revision() string
+}
+
+func (f *facet) rewriteRevision() string {
+	if r, ok := f.rewriter.(RevisionedTransformer); ok {
+		return r.Revision()
+	}
+	return ""
+}
+
+// staleRevision reports whether a cached document is the output of another
+// revision of the facet's transformer. An upload is never stale: it has no
+// upstream to fetch again.
+func (f *facet) staleRevision(logicalPath string, meta storage.ContentMetadata) bool {
+	rev := f.rewriteRevision()
+	if rev == "" || meta.Uploaded || meta.TransformRevision == rev {
+		return false
+	}
+	return f.rewriter.ShouldTransform(logicalPath, &http.Response{Header: headersFromMetadata(meta)})
 }
 
 func (f *facet) shouldForceHTML(logicalPath string) bool {

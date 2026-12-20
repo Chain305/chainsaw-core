@@ -75,6 +75,12 @@ type ContentMetadata struct {
 	// every later read is refused (ErrDigestMismatch) until it is removed
 	// or re-published. Only Put clears it; UpdateMetadata keeps it.
 	IntegrityFailed bool `json:"integrity_failed,omitempty"`
+
+	// TransformRevision is the proxy.RevisionedTransformer revision whose
+	// output these bytes are. The facet treats an entry with another
+	// revision as a miss, once, so a transformer that changes what it
+	// writes does not keep serving the old output under upstream's ETag.
+	TransformRevision string `json:"transform_revision,omitempty"`
 }
 
 // ErrDigestMismatch is a read of stored bytes that do not hash to the
