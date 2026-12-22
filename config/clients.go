@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -26,13 +27,15 @@ var (
 
 var clientIDPattern = regexp.MustCompile(`^[a-z][a-z0-9-_]{2,31}$`)
 
-// ValidClientTypes defines the allowed client_type values.
+// ValidClientTypes defines the allowed client_type values. Every type but
+// "service-token" is personal: removing the creator from the org, or
+// disabling their account, disables it (DisableMemberPersonalClients);
+// service tokens survive.
 var ValidClientTypes = map[string]bool{
 	"end-user":      true,
 	"service-token": true,
 	"ai-agent":      true,
-	// developer: a person's laptop credential (chainsaw install). Removing
-	// the member from the org disables it; service tokens survive.
+	// developer: a person's laptop credential (chainsaw install).
 	"developer": true,
 }
 
@@ -420,57 +423,82 @@ func UpdateClientCredentialAccess(store *pgstore.Store, orgID, id string, expiry
 	return fetchClientCredential(store.DB(), orgID, clientID)
 }
 
-// DisableMemberDeveloperClients runs in the transaction that removes userID
-// from orgID: it disables the developer clients the member created and
-// lists the other clients they created, which stay enabled (offboarding
-// must not break CI). The caller reloads its credential cache after commit.
-func DisableMemberDeveloperClients(tx *sql.Tx, orgID, userID string) (disabled, kept []string, err error) {
-	collect := func(query string, args ...any) ([]string, error) {
-		rows, err := tx.Query(query, args...)
-		if err != nil {
+// Offboarding rule: every client a person created is personal (bound to
+// that person) except an explicit "service-token", the shared CI/service
+// credential. "developer", "end-user" and "ai-agent" are all personal: a
+// manager or admin asking for "end-user" keeps that type
+// (personalClientType), so filtering on "developer" alone let their laptop
+// credential outlive their removal. The filter names the one shared type,
+// so an unknown or empty type is disabled too (fail closed).
+const sharedClientFilter = `COALESCE(client_type, '') = 'service-token'`
+
+// collectClientIDs runs query in tx and returns the first column, sorted.
+func collectClientIDs(tx *sql.Tx, query string, args ...any) ([]string, error) {
+	rows, err := tx.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
 			return nil, err
 		}
-		defer rows.Close()
-		var out []string
-		for rows.Next() {
-			var id string
-			if err := rows.Scan(&id); err != nil {
-				return nil, err
-			}
-			out = append(out, id)
-		}
-		return out, rows.Err()
+		out = append(out, id)
 	}
-	disabled, err = collect(`UPDATE client_credentials SET enabled=0, disabled_at=?, updated_at=?
-		WHERE org_id=? AND created_by_user_id=? AND client_type='developer' AND enabled<>0
-		RETURNING client_id`, time.Now().UTC(), time.Now().UTC(), orgID, userID)
-	if err != nil {
-		return nil, nil, err
-	}
-	kept, err = collect(`SELECT client_id FROM client_credentials
-		WHERE org_id=? AND created_by_user_id=? AND client_type<>'developer' ORDER BY client_id`, orgID, userID)
-	if err != nil {
-		return nil, nil, err
-	}
-	return disabled, kept, nil
+	sort.Strings(out)
+	return out, rows.Err()
 }
 
-// DisableUserDeveloperClients runs in the transaction that disables userID's
-// account (users.enabled=0, by SCIM or an admin): it disables the developer
-// clients the user created in EVERY org, keyed by org for the audit rows. A
-// deactivated leaver's laptop credential must die with the account, not
-// keep pulling until it expires; CI and service clients stay, as on member
-// removal. Re-enabling the account does not re-enable them: the device may
-// have changed hands while the account was off, so it signs in again
-// (chainsaw login) and gets a new client. An empty userID disables nothing
-// (legacy clients record no creator).
-func DisableUserDeveloperClients(tx *sql.Tx, userID string) (map[string][]string, error) {
+// DisableMemberPersonalClients runs in the transaction that removes userID
+// from orgID. It disables every personal client the member created there
+// (developer, end-user, ai-agent) and returns them as personal. Service
+// tokens stay enabled (offboarding must not break CI) and are returned as
+// kept, unless alsoServiceTokens: then they are disabled too and returned
+// as serviceTokens, and kept is empty. The caller reloads its credential
+// cache after commit. An empty userID disables nothing (legacy clients
+// record no creator).
+func DisableMemberPersonalClients(tx *sql.Tx, orgID, userID string, alsoServiceTokens bool) (personal, serviceTokens, kept []string, err error) {
+	if strings.TrimSpace(userID) == "" {
+		return nil, nil, nil, nil
+	}
+	now := time.Now().UTC()
+	if personal, err = collectClientIDs(tx, `UPDATE client_credentials SET enabled=0, disabled_at=?, updated_at=?
+		WHERE org_id=? AND created_by_user_id=? AND NOT (`+sharedClientFilter+`) AND enabled<>0
+		RETURNING client_id`, now, now, orgID, userID); err != nil {
+		return nil, nil, nil, err
+	}
+	if alsoServiceTokens {
+		if serviceTokens, err = collectClientIDs(tx, `UPDATE client_credentials SET enabled=0, disabled_at=?, updated_at=?
+			WHERE org_id=? AND created_by_user_id=? AND `+sharedClientFilter+` AND enabled<>0
+			RETURNING client_id`, now, now, orgID, userID); err != nil {
+			return nil, nil, nil, err
+		}
+	}
+	if kept, err = collectClientIDs(tx, `SELECT client_id FROM client_credentials
+		WHERE org_id=? AND created_by_user_id=? AND `+sharedClientFilter+` AND enabled<>0`, orgID, userID); err != nil {
+		return nil, nil, nil, err
+	}
+	return personal, serviceTokens, kept, nil
+}
+
+// DisableUserPersonalClients runs in the transaction that disables userID's
+// account (users.enabled=0, by SCIM or an admin): it disables the personal
+// clients (developer, end-user, ai-agent) the user created in EVERY org,
+// keyed by org for the audit rows. A deactivated leaver's laptop credential
+// must die with the account, not keep pulling until it expires; service
+// tokens stay, as on member removal. Re-enabling the account does not
+// re-enable them: the device may have changed hands while the account was
+// off, so it signs in again (chainsaw login) and gets a new client. An
+// empty userID disables nothing (legacy clients record no creator).
+func DisableUserPersonalClients(tx *sql.Tx, userID string) (map[string][]string, error) {
 	if strings.TrimSpace(userID) == "" {
 		return nil, nil
 	}
 	now := time.Now().UTC()
 	rows, err := tx.Query(`UPDATE client_credentials SET enabled=0, disabled_at=?, updated_at=?
-		WHERE created_by_user_id=? AND client_type='developer' AND enabled<>0
+		WHERE created_by_user_id=? AND NOT (`+sharedClientFilter+`) AND enabled<>0
 		RETURNING org_id, client_id`, now, now, userID)
 	if err != nil {
 		return nil, err
@@ -483,6 +511,9 @@ func DisableUserDeveloperClients(tx *sql.Tx, userID string) (map[string][]string
 			return nil, err
 		}
 		out[org] = append(out[org], id)
+	}
+	for org := range out {
+		sort.Strings(out[org])
 	}
 	return out, rows.Err()
 }
