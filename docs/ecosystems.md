@@ -55,7 +55,7 @@ cannot produce a maintainer signal.
 | CocoaPods | 27 | 3 | 28 |
 | Swift | 22 | 9 | 27 |
 | Pub (Dart) | 20 | 12 | 26 |
-| Docker / OCI | 17 | 4 | 37 |
+| Docker / OCI | 12 | 9 | 37 |
 | APT | 9 | 8 | 41 |
 | Yum | 10 | 8 | 40 |
 | DNF | 10 | 8 | 40 |

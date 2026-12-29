@@ -1528,14 +1528,14 @@ var SupportMatrix = map[Ecosystem]map[ConditionType]SupportLevel{
 	EcoDocker: {
 		ConditionScorecard:                  SupportNone,
 		ConditionMalwareIndex:               SupportFull,
-		ConditionEPSS:                       SupportFull,
-		ConditionCVE:                        SupportFull,
+		ConditionEPSS:                       SupportPartial, // OS-package lane decides only under CHAINSAW_DOCKER_OS_CVE_MODE=enforce (default shadow keeps the legacy clean verdict); unsupported distros not assessed
+		ConditionCVE:                        SupportPartial, // OS-package lane decides only under CHAINSAW_DOCKER_OS_CVE_MODE=enforce (default shadow keeps the legacy clean verdict); unsupported distros not assessed
 		ConditionPackageAge:                 SupportPartial, // N1: no creation-date source — see the PackageAge note in proxy_matrix.go
 		ConditionCooldown:                   SupportFull,    // same metadata dep as PackageAge (per-version vs per-package release date)
 		ConditionLicense:                    SupportFull,
 		ConditionHasProvenance:              SupportFull,
 		ConditionTyposquat:                  SupportFull,
-		ConditionCVSS:                       SupportFull,
+		ConditionCVSS:                       SupportPartial, // OS-package lane decides only under CHAINSAW_DOCKER_OS_CVE_MODE=enforce (default shadow keeps the legacy clean verdict); unsupported distros not assessed
 		ConditionReservedNamespaces:         SupportFull,
 		ConditionHasInstallScript:           SupportNone,
 		ConditionInstallScriptFetchesRemote: SupportNone,
@@ -1585,8 +1585,8 @@ var SupportMatrix = map[Ecosystem]map[ConditionType]SupportLevel{
 		ConditionAgentToolDangerousCapability: SupportNone,
 		ConditionMCPServerDeclared:            SupportNone,
 		ConditionPromptTemplateInjection:      SupportNone,
-		ConditionCVEIDs:                       SupportFull,    // the CVE lane's ids (EvaluationContext.CVEs)
-		ConditionFixAvailable:                 SupportFull,    // the CVE lane; unknown fails closed
+		ConditionCVEIDs:                       SupportPartial, // the CVE lane's ids (EvaluationContext.CVEs); OS-package lane decides only under CHAINSAW_DOCKER_OS_CVE_MODE=enforce (default shadow keeps the legacy clean verdict); unsupported distros not assessed
+		ConditionFixAvailable:                 SupportPartial, // the CVE lane; unknown fails closed; OS-package lane decides only under CHAINSAW_DOCKER_OS_CVE_MODE=enforce (default shadow keeps the legacy clean verdict); unsupported distros not assessed
 		ConditionEndOfLife:                    SupportPartial, // endoflife.date-mapped products only (core/eol); else EOL unknown
 		ConditionImagePublish:                 SupportPartial, // hosted docker manifest push only; a pull never matches
 	},
